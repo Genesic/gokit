@@ -1,15 +1,6 @@
 // Command site is a small web site built only from gokit packages, run by the
-// e2e tests as a real process. It is configured by environment variables:
-//
-//	ADDR             listen address (default 127.0.0.1:0; the address in use is logged)
-//	LOG_LEVEL        logging level (default info)
-//	TRUSTED_PROXIES  comma-separated proxies for clientip.New (default: clientip.From)
-//	WORKER_FAIL_MS   the worker fails by itself after this many milliseconds
-//	WORKER_STUCK     "1": the worker never finishes closing
-//	VIEW_BROKEN      a file of badtemplates/ to parse as well: bad.html has a
-//	                 syntax error, feed.xml is not HTML
-//	ASSETS_BROKEN    "1": serve badassets/, which has a JS syntax error
-//	STATIC_DIR       serve this directory from disk instead of static/
+// e2e tests as a real process. It is configured by the environment variables
+// of config, loaded with envconfig from ./.env and ./.env_local (or ENV_PATH).
 //
 // Routes:
 //
@@ -20,6 +11,7 @@
 //	GET /partial-panic  sends part of a response, then panics
 //	GET /stream?ms=     sends "first", flushes, waits ms milliseconds, sends "second"
 //	GET /version  buildinfo.Commit and buildinfo.Version
+//	GET /config   SITE_NAME and GREETING, one per line
 //	GET /view/{page}?name=&nocache=1&cache=1&cookie=1  a page of templates/pages: layout executed, [[ ]]; 404 if none
 //	GET /main/{page}?name=            a page of templates/main: pages call base.html, {{ }}
 //	GET /static/...                   static/ with its .js and .css minified
@@ -39,13 +31,13 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Genesic/gokit/app"
 	"github.com/Genesic/gokit/assets"
 	"github.com/Genesic/gokit/buildinfo"
 	"github.com/Genesic/gokit/clientip"
+	"github.com/Genesic/gokit/envconfig"
 	"github.com/Genesic/gokit/httpserver"
 	"github.com/Genesic/gokit/logging"
 	"github.com/Genesic/gokit/middleware"
@@ -60,12 +52,12 @@ var staticFS embed.FS
 
 // newStatic minifies static/ from the embedded files, or STATIC_DIR from disk;
 // ASSETS_BROKEN=1 takes badassets/ instead, which has a JS syntax error.
-func newStatic() (fs.FS, error) {
-	if d := os.Getenv("STATIC_DIR"); d != "" {
-		return assets.Minify(os.DirFS(d))
+func newStatic(cfg config) (fs.FS, error) {
+	if cfg.StaticDir != "" {
+		return assets.Minify(os.DirFS(cfg.StaticDir))
 	}
 	dir := "static"
-	if os.Getenv("ASSETS_BROKEN") == "1" {
+	if cfg.AssetsBroken {
 		dir = "badassets"
 	}
 	sub, err := fs.Sub(staticFS, dir)
@@ -81,7 +73,7 @@ type views struct {
 	main  *view.View // pages call base.html, {{ }}
 }
 
-func newViews() (views, error) {
+func newViews(cfg config) (views, error) {
 	pages, err := view.New(templateFS, view.Options{
 		Shared: []string{"templates/layout.html", "templates/partials/*.html"},
 		Pages:  []string{"templates/pages/*.html"},
@@ -99,54 +91,67 @@ func newViews() (views, error) {
 	if err != nil {
 		return views{}, err
 	}
-	if f := os.Getenv("VIEW_BROKEN"); f != "" {
-		if _, err := view.New(templateFS, view.Options{Pages: []string{"badtemplates/" + f}, Delims: [2]string{"[[", "]]"}}); err != nil {
+	if cfg.ViewBroken != "" {
+		if _, err := view.New(templateFS, view.Options{Pages: []string{"badtemplates/" + cfg.ViewBroken}, Delims: [2]string{"[[", "]]"}}); err != nil {
 			return views{}, err
 		}
 	}
 	return views{pages: pages, main: main}, nil
 }
 
+// config is the site's environment.
+type config struct {
+	Addr           string   `env:"ADDR" envDefault:"127.0.0.1:0"` // the address in use is logged
+	LogLevel       string   `env:"LOG_LEVEL"`
+	TrustedProxies []string `env:"TRUSTED_PROXIES"`  // for clientip.New; none: clientip.From
+	WorkerFailMS   int      `env:"WORKER_FAIL_MS"`   // the worker fails by itself after this long
+	WorkerStuck    bool     `env:"WORKER_STUCK"`     // the worker never finishes closing
+	ViewBroken     string   `env:"VIEW_BROKEN"`      // a file of badtemplates/ to parse too: bad.html has a syntax error, feed.xml is not HTML
+	AssetsBroken   bool     `env:"ASSETS_BROKEN"`    // serve badassets/, which has a JS syntax error
+	StaticDir      string   `env:"STATIC_DIR"`       // serve this directory from disk instead of static/
+	SiteName       string   `env:"SITE_NAME"`        // shown by GET /config
+	Greeting       string   `env:"GREETING"`         // shown by GET /config
+	Secret         string   `env:"SECRET_FILE,file"` // read from the file SECRET_FILE names
+}
+
 func main() {
-	log, err := logging.New(os.Getenv("LOG_LEVEL"))
+	var cfg config
+	cfgErr := envconfig.Load(&cfg, ".env", ".env_local")
+	log, err := logging.New(cfg.LogLevel)
 	if err != nil {
 		logging.Fatal(slog.Default(), "log level", "err", err)
+	}
+	if cfgErr != nil {
+		logging.Fatal(log, "config", "err", cfgErr)
 	}
 	log = logging.Named(log, "site")
 	slog.SetDefault(log)
 	ctx := logging.WithContext(context.Background(), log)
 	log.Info("build", "commit", buildinfo.Commit(), "version", buildinfo.Version())
 
-	vs, err := newViews()
+	vs, err := newViews(cfg)
 	if err != nil {
 		logging.Fatal(log, "views", "err", err)
 	}
-	static, err := newStatic()
+	static, err := newStatic(cfg)
 	if err != nil {
 		logging.Fatal(log, "assets", "err", err)
 	}
 
 	ipOf := clientip.From
-	if s := os.Getenv("TRUSTED_PROXIES"); s != "" {
-		res, err := clientip.New(strings.Split(s, ",")...)
+	if len(cfg.TrustedProxies) > 0 {
+		res, err := clientip.New(cfg.TrustedProxies...)
 		if err != nil {
 			logging.Fatal(log, "trusted proxies", "err", err)
 		}
 		ipOf = res.From
 	}
 
-	w := &worker{stop: make(chan struct{}), stuck: os.Getenv("WORKER_STUCK") == "1"}
-	if ms, err := strconv.Atoi(os.Getenv("WORKER_FAIL_MS")); err == nil {
-		w.failAfter = time.Duration(ms) * time.Millisecond
-	}
+	w := &worker{stop: make(chan struct{}), stuck: cfg.WorkerStuck, failAfter: time.Duration(cfg.WorkerFailMS) * time.Millisecond}
 
-	addr := os.Getenv("ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:0"
-	}
-	h := middleware.Chain(routes(ipOf, vs, static), middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil))
+	h := middleware.Chain(routes(cfg, ipOf, vs, static), middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil))
 	err = app.Run(ctx,
-		func(ctx context.Context) error { return httpserver.ListenAndServe(ctx, addr, h) },
+		func(ctx context.Context) error { return httpserver.ListenAndServe(ctx, cfg.Addr, h) },
 		app.WithClose(w.run, w.close),
 	)
 	if err != nil {
@@ -155,7 +160,7 @@ func main() {
 	log.Info("app stopped")
 }
 
-func routes(ipOf func(*http.Request) string, vs views, static fs.FS) http.Handler {
+func routes(cfg config, ipOf func(*http.Request) string, vs views, static fs.FS) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	type pageData struct{ Name string }
@@ -212,6 +217,9 @@ func routes(ipOf func(*http.Request) string, vs views, static fs.FS) http.Handle
 		ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 		fmt.Fprint(w, "second\n")
+	})
+	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s\n%s", cfg.SiteName, cfg.Greeting)
 	})
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "%s %s", buildinfo.Commit(), buildinfo.Version())

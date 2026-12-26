@@ -1,6 +1,28 @@
 # gokit
 
-Packages shared by the Genesic sites (reurl, whocall, imgus, babymap).
+Packages shared by the Genesic sites (reurl, whocall, imgus, babymap, renews, creditcards, youtils).
+
+## envconfig
+
+Fills a config struct from the environment, seeded from `.env` files. Tags are those of
+[caarlos0/env](https://github.com/caarlos0/env) (`env`, `envDefault`, `required`, `notEmpty`, ...).
+
+```go
+type config struct {
+	Addr     string `env:"ADDR" envDefault:"127.0.0.1:8080"`
+	LogLevel string `env:"LOG_LEVEL"`
+	DSN      string `env:"DSN,required"`
+}
+var cfg config
+err := envconfig.Load(&cfg)                       // ./.env if present
+err := envconfig.Load(&cfg, ".env", ".env_local") // host secrets first, dev defaults fill the rest
+```
+
+- Variables already set win over the files; an earlier file wins over a later one. Missing files are skipped,
+  unreadable ones are an error. The files' variables stay set in the process.
+- `$` is kept as it is: `$NAME` and `${NAME}` are not expanded (godotenv alone would turn `pa$S1word` into `paword`).
+- `ENV_PATH=/path/site.env` loads that file instead, and it must exist.
+- Errors name the file or field but never quote a line or a value (they may hold a password).
 
 ## logging
 
@@ -131,7 +153,7 @@ go run github.com/Genesic/gokit/cmd/minify -o dist/assets assets
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), the build stamp, graceful
+config from .env files and ENV_PATH (errors hiding secrets), JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), the build stamp, graceful
 shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh

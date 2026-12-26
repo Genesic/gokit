@@ -139,7 +139,14 @@ type site struct {
 // listens.
 func start(t *testing.T, noWait bool, env ...string) *site {
 	t.Helper()
+	return startIn(t, "", noWait, env...)
+}
+
+// startIn is start with the site's working directory set to dir.
+func startIn(t *testing.T, dir string, noWait bool, env ...string) *site {
+	t.Helper()
 	cmd := exec.Command(siteBin)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

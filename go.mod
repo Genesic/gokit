@@ -4,7 +4,9 @@ go 1.27
 
 require (
 	github.com/Genesic/deploy-tool v0.1.0
+	github.com/caarlos0/env/v11 v11.4.2
 	github.com/dop251/goja v0.0.0-20261224144934-61795315d335
+	github.com/joho/godotenv v1.5.1
 	github.com/tdewolff/minify/v2 v2.25.0
 )
 
