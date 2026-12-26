@@ -196,6 +196,22 @@ func (s *site) do(t *testing.T, path string, header ...string) (*http.Response, 
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
+	return send(t, req)
+}
+
+// post sends form to path and returns the response and its body.
+func (s *site) post(t *testing.T, path string, form url.Values) (*http.Response, string) {
+	t.Helper()
+	req, err := http.NewRequest("POST", "http://"+s.addr+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return send(t, req)
+}
+
+func send(t *testing.T, req *http.Request) (*http.Response, string) {
+	t.Helper()
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)

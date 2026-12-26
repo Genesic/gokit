@@ -12,6 +12,8 @@
 //	GET /stream?ms=     sends "first", flushes, waits ms milliseconds, sends "second"
 //	GET /version  buildinfo.Commit and buildinfo.Version
 //	GET /config   SITE_NAME and GREETING, one per line
+//	GET /secret/{purpose}/seal?name=&ttl=  token of {name, expiry}; GET /secret/{purpose}/open/{tok}[?ptr]  name (403 invalid, 410 expired; ptr: into a **claim)
+//	POST /password/hash (pw)  bcrypt hash (400 if too long); POST /password/check (hash, pw), /password/ishash (s)  true or false
 //	GET /hashid/encode/{id}  hashid of id (400 if negative); GET /hashid/{s}  the id s stands for (404 if invalid)
 //	GET /framed   changes the X-Frame-Options SecurityHeaders set to SAMEORIGIN, in place
 //	GET /cached   Headers sets "cache-control" (lower case), the handler sets Cache-Control
@@ -46,6 +48,8 @@ import (
 	"github.com/Genesic/gokit/httpserver"
 	"github.com/Genesic/gokit/logging"
 	"github.com/Genesic/gokit/middleware"
+	"github.com/Genesic/gokit/password"
+	"github.com/Genesic/gokit/secret"
 	"github.com/Genesic/gokit/view"
 )
 
@@ -127,6 +131,8 @@ type config struct {
 	Greeting       string   `env:"GREETING"`                         // shown by GET /config
 	HashSalt       string   `env:"HASH_SALT" envDefault:"gokit-e2e"` // for hashid.New
 	Secret         string   `env:"SECRET_FILE,file"`                 // read from the file SECRET_FILE names
+
+	SealKey string `env:"SEAL_KEY" envDefault:"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"` // for secret.New; made up
 }
 
 func main() {
@@ -153,6 +159,9 @@ func main() {
 		logging.Fatal(log, "assets", "err", err)
 	}
 	ids := hashid.New(cfg.HashSalt)
+	if _, err := secret.New(cfg.SealKey, "e2e"); err != nil {
+		logging.Fatal(log, "secret", "err", err)
+	}
 
 	ipOf := clientip.From
 	if len(cfg.TrustedProxies) > 0 {
@@ -244,6 +253,65 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.H
 		w.Header().Set("Cache-Control", "max-age=60")
 	})))
 	mux.Handle("GET /api/ping", middleware.NoStore(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pong") })))
+	type claim struct {
+		Name string `json:"name"`
+		secret.Expires
+	}
+	codec := func(r *http.Request) *secret.Codec {
+		c, _ := secret.New(cfg.SealKey, r.PathValue("purpose")) // key checked at startup
+		return c
+	}
+	mux.HandleFunc("GET /secret/{purpose}/seal", func(w http.ResponseWriter, r *http.Request) {
+		ttl, err := time.ParseDuration(r.URL.Query().Get("ttl"))
+		if err != nil {
+			http.Error(w, "bad ttl", http.StatusBadRequest)
+			return
+		}
+		v := claim{Name: r.URL.Query().Get("name")}
+		v.ExpireIn(ttl)
+		tok, err := codec(r).Seal(v)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprint(w, tok)
+	})
+	mux.HandleFunc("GET /secret/{purpose}/open/{tok}", func(w http.ResponseWriter, r *http.Request) {
+		var v claim
+		err := codec(r).Open(r.PathValue("tok"), &v)
+		if r.URL.Query().Has("ptr") { // into a **claim
+			var p *claim
+			err = codec(r).Open(r.PathValue("tok"), &p)
+			if p != nil {
+				v = *p
+			}
+		}
+		switch {
+		case errors.Is(err, secret.ErrExpired):
+			http.Error(w, "expired", http.StatusGone)
+		case err != nil:
+			http.Error(w, "invalid", http.StatusForbidden)
+		default:
+			fmt.Fprint(w, v.Name)
+		}
+	})
+	mux.HandleFunc("POST /password/hash", func(w http.ResponseWriter, r *http.Request) {
+		h, err := password.Hash(r.PostFormValue("pw"))
+		if errors.Is(err, password.ErrTooLong) {
+			http.Error(w, "too long", http.StatusBadRequest)
+			return
+		} else if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprint(w, h)
+	})
+	mux.HandleFunc("POST /password/check", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, password.Compare(r.PostFormValue("hash"), r.PostFormValue("pw")))
+	})
+	mux.HandleFunc("POST /password/ishash", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, password.IsHash(r.PostFormValue("s")))
+	})
 	mux.HandleFunc("GET /hashid/encode/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {

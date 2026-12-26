@@ -24,6 +24,30 @@ err := envconfig.Load(&cfg, ".env", ".env_local") // host secrets first, dev def
 - `ENV_PATH=/path/site.env` loads that file instead, and it must exist.
 - Errors name the file or field but never quote a line or a value (they may hold a password).
 
+## secret and password
+
+`secret` seals a value into a token only the key's holders can read or make (JSON, AES-GCM with a random nonce, hex).
+The format is reurl's `secret.Encrypt`, so its tokens and stored sealed values open with the same key and purpose.
+
+```go
+c, err := secret.New(cfg.SecretKey, "session") // hex of 16, 24 or 32 random bytes; errors never show the key
+type claims struct {
+	UserID int64 `json:"id"`
+	secret.Expires // optional, embedded: Open refuses the token after this (ErrExpired)
+}
+v := claims{UserID: 7}
+v.ExpireIn(7 * 24 * time.Hour)
+tok, err := c.Seal(v)
+err = c.Open(tok, &v) // secret.ErrInvalid (forged, altered, other key or purpose) or secret.ErrExpired
+```
+
+The purpose is authenticated: a token sealed for "session" does not open as "reset", even with the same key.
+For random tokens use the standard library's `crypto/rand.Text()`; to compare secrets, `crypto/subtle`.
+
+`password` stores passwords as bcrypt hashes: `password.Hash(pw)` (`password.ErrTooLong` past 72 bytes, the most bcrypt
+reads), `password.Compare(hash, pw)`, and `password.IsHash(s)` to tell stored hashes from values a site still has to
+convert. bcrypt is slow on purpose: limit how often a client may try.
+
 ## hashid
 
 Database IDs as short strings ([go-hashids](https://github.com/speps/go-hashids), default alphabet), the same strings
@@ -190,7 +214,7 @@ go run github.com/Genesic/gokit/cmd/minify -o dist/assets assets
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-config from .env files and ENV_PATH (errors hiding secrets), hashids, JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
+config from .env files and ENV_PATH (errors hiding secrets), sealed tokens, bcrypt passwords, hashids, JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
 shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh

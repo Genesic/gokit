@@ -62,15 +62,23 @@ func TestEnvPath(t *testing.T) {
 // returns its err.
 func configFails(t *testing.T, dir string, env ...string) string {
 	t.Helper()
+	_, f := startFails(t, dir, "config", env...)
+	return f.str("err")
+}
+
+// startFails runs the site, expecting it to exit 1 at startup after a FATAL
+// record msg on stderr, and returns the site and that record.
+func startFails(t *testing.T, dir, msg string, env ...string) (*site, record) {
+	t.Helper()
 	s := startIn(t, dir, true, env...)
 	if st := s.exit(t, 5*time.Second); st.ExitCode() != 1 {
 		t.Fatalf("exit code = %d, want 1", st.ExitCode())
 	}
-	f := s.errOut.wait(t, "config")
+	f := s.errOut.wait(t, msg)
 	if f.str("level") != "FATAL" {
 		t.Errorf("record = %v", f)
 	}
-	return f.str("err")
+	return s, f
 }
 
 func TestEnvPathMissing(t *testing.T) {
