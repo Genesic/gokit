@@ -136,12 +136,12 @@ func TestParseLevel(t *testing.T) {
 		"debug": slog.LevelDebug, "INFO": slog.LevelInfo, "": slog.LevelInfo,
 		"warn": slog.LevelWarn, "Warning": slog.LevelWarn, "error": slog.LevelError, "fatal": LevelFatal,
 	} {
-		if got, err := ParseLevel(in); err != nil || got != want {
-			t.Errorf("ParseLevel(%q) = %v, %v", in, got, err)
+		if got, err := parseLevel(in); err != nil || got != want {
+			t.Errorf("parseLevel(%q) = %v, %v", in, got, err)
 		}
 	}
-	if _, err := ParseLevel("loud"); err == nil {
-		t.Error("ParseLevel(loud) should fail")
+	if _, err := parseLevel("loud"); err == nil {
+		t.Error("parseLevel(loud) should fail")
 	}
 	if _, err := New("loud"); err == nil {
 		t.Error("New(loud) should fail")
@@ -149,7 +149,7 @@ func TestParseLevel(t *testing.T) {
 }
 
 func TestMask(t *testing.T) {
-	if Mask("12345678") != "***" || Mask("abcdefghij") != "***ghij" {
-		t.Fatal(Mask("12345678"), Mask("abcdefghij"))
+	if Mask("abcdefghijklmno") != "***" || Mask("abcdefghijklmnop") != "***mnop" {
+		t.Fatal(Mask("abcdefghijklmno"), Mask("abcdefghijklmnop"))
 	}
 }

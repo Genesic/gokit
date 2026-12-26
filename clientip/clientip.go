@@ -7,8 +7,12 @@
 // (127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16, fc00::/7) is nginx on the
 // same host or in the same network, and its X-Real-IP is the visitor. A peer
 // on a public address bypassed nginx: its X-Real-IP is ignored and the peer
-// itself is the visitor. Any machine in the private network is trusted too; use
-// New to trust only given addresses.
+// itself is the visitor.
+//
+// Any machine in the private network is trusted too. That includes the Docker
+// bridge gateway, through which a port published with -p can carry outside
+// connections, and any NAT in front of the app. A server whose port is
+// reachable that way must use New with nginx's exact address.
 package clientip
 
 import (
@@ -18,16 +22,19 @@ import (
 	"strings"
 )
 
-// Header is the header nginx sets to the visitor's address.
-const Header = "X-Real-IP"
+// Header is the header nginx sets to the visitor's address (canonical form).
+const Header = "X-Real-Ip"
+
+// internal is what From trusts: loopback and private addresses.
+var internal = mustNew("127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 
 // From returns the visitor's address, normalized (IPv4-mapped IPv6 as IPv4,
 // no zone). It is "" when the address is unknown: a trusted peer sent no valid
 // X-Real-IP (an nginx location without proxy_set_header X-Real-IP), or
-// RemoteAddr is not an IP. Callers must not treat "" as one shared visitor,
+// RemoteAddr is not ip:port. Callers must not treat "" as one shared visitor,
 // e.g. must not count it in a rate limit.
 func From(r *http.Request) string {
-	return resolve(r, isInternal)
+	return internal.From(r)
 }
 
 // Resolver is From with its own list of trusted proxies.
@@ -55,24 +62,22 @@ func New(trusted ...string) (*Resolver, error) {
 	return res, nil
 }
 
-// From is the package-level From, trusting only the Resolver's prefixes.
-func (res *Resolver) From(r *http.Request) string {
-	return resolve(r, func(a netip.Addr) bool {
-		for _, p := range res.trusted {
-			if p.Contains(a) {
-				return true
-			}
-		}
-		return false
-	})
+func mustNew(trusted ...string) *Resolver {
+	res, err := New(trusted...)
+	if err != nil {
+		panic(err)
+	}
+	return res
 }
 
-func resolve(r *http.Request, trusted func(netip.Addr) bool) string {
-	peer, ok := parsePeer(r.RemoteAddr)
-	if !ok {
+// From is the package-level From, trusting only the Resolver's prefixes.
+func (res *Resolver) From(r *http.Request) string {
+	ap, err := netip.ParseAddrPort(r.RemoteAddr) // net/http sets "ip:port"
+	if err != nil {
 		return ""
 	}
-	if !trusted(peer) {
+	peer := normalize(ap.Addr())
+	if !res.trusts(peer) {
 		return peer.String()
 	}
 	a, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get(Header)))
@@ -82,21 +87,15 @@ func resolve(r *http.Request, trusted func(netip.Addr) bool) string {
 	return normalize(a).String()
 }
 
-// parsePeer reads RemoteAddr, which net/http sets to "ip:port".
-func parsePeer(remote string) (netip.Addr, bool) {
-	if ap, err := netip.ParseAddrPort(remote); err == nil {
-		return normalize(ap.Addr()), true
+func (res *Resolver) trusts(a netip.Addr) bool {
+	for _, p := range res.trusted {
+		if p.Contains(a) {
+			return true
+		}
 	}
-	if a, err := netip.ParseAddr(remote); err == nil {
-		return normalize(a), true
-	}
-	return netip.Addr{}, false
+	return false
 }
 
 func normalize(a netip.Addr) netip.Addr {
 	return a.WithZone("").Unmap()
-}
-
-func isInternal(a netip.Addr) bool {
-	return a.IsLoopback() || a.IsPrivate()
 }

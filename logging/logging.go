@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,7 +26,7 @@ const LevelFatal = slog.Level(12)
 // New returns a logger that writes records at level and above to stdout and
 // stderr. level is debug, info, warn (or warning), error or fatal, in any case.
 func New(level string) (*slog.Logger, error) {
-	lv, err := ParseLevel(level)
+	lv, err := parseLevel(level)
 	if err != nil {
 		return nil, err
 	}
@@ -46,8 +47,8 @@ func NewWithWriters(level slog.Level, out, errOut io.Writer) *slog.Logger {
 	})
 }
 
-// ParseLevel parses the level names New accepts.
-func ParseLevel(s string) (slog.Level, error) {
+// parseLevel parses the level names New accepts.
+func parseLevel(s string) (slog.Level, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "debug":
 		return slog.LevelDebug, nil
@@ -97,10 +98,11 @@ func Fatal(logger *slog.Logger, msg string, args ...any) {
 // exit is a variable so the test can stop Fatal from exiting.
 var exit = os.Exit
 
-// Mask hides all of s but its last four characters, for logging secrets such
-// as API keys. Strings of eight characters or fewer are hidden completely.
+// Mask hides all of s but its last four bytes, for logging secrets such as
+// API keys. Strings shorter than 16 bytes are hidden completely, so that the
+// tail never shows a large part of a short secret.
 func Mask(s string) string {
-	if len(s) <= 8 {
+	if len(s) < 16 {
 		return "***"
 	}
 	return "***" + s[len(s)-4:]
@@ -117,8 +119,8 @@ func replaceAttr(groups []string, a slog.Attr) slog.Attr {
 		}
 	case slog.SourceKey:
 		if src, ok := a.Value.Any().(*slog.Source); ok {
-			a.Value = slog.StringValue(fmt.Sprintf("%s/%s:%d",
-				filepath.Base(filepath.Dir(src.File)), filepath.Base(src.File), src.Line))
+			a.Value = slog.StringValue(filepath.Base(filepath.Dir(src.File)) + "/" +
+				filepath.Base(src.File) + ":" + strconv.Itoa(src.Line))
 		}
 	}
 	return a
