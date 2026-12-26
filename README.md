@@ -61,10 +61,29 @@ if err != nil {
 }
 ```
 
+## buildinfo
+
+`Commit()` is the commit deploy-tool stamped ("" for a local build); `Version()` is its first 12 characters, or
+`dev-<start time>` without a stamp, for asset URLs (`?v=`). It wraps `github.com/Genesic/deploy-tool/buildinfo`,
+so a binary using it passes deploy-tool's stamp check.
+
+## middleware
+
+```go
+h := middleware.Chain(mux,
+	middleware.RequestID,                        // X-Request-Id; "request_id" on every record of the request
+	middleware.AccessLog(slog.LevelInfo, ipOf),  // one "access" record; 5xx and aborted at error; nil ipOf = clientip.From
+	middleware.Recoverer(errorPage),             // panic -> 500 (nil = plain text) and an error record with the stack
+)
+```
+
+Have nginx overwrite the request ID (`proxy_set_header X-Request-Id $request_id;`), or clients can choose it.
+
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-JSON logs on stdout/stderr, client IPs, graceful shutdown on SIGTERM, a second SIGTERM, and exit codes.
+JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, the build stamp, graceful
+shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh
 go test ./...          # unit tests and e2e

@@ -1,0 +1,214 @@
+// Package middleware holds the net/http wrappers every site uses: a request
+// ID carried in the logger, an access log, and panic recovery.
+//
+// The usual order, outermost first:
+//
+//	h = middleware.Chain(mux, middleware.RequestID, middleware.AccessLog(slog.LevelInfo, nil), middleware.Recoverer(nil))
+//
+// RequestID comes first so the other two log with the request's ID, and
+// Recoverer comes inside AccessLog so a recovered panic is logged as a 500.
+package middleware
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"runtime/debug"
+	"time"
+
+	"github.com/Genesic/gokit/clientip"
+	"github.com/Genesic/gokit/logging"
+)
+
+// Chain wraps h in mws; the first is the outermost.
+func Chain(h http.Handler, mws ...func(http.Handler) http.Handler) http.Handler {
+	for i := len(mws) - 1; i >= 0; i-- {
+		h = mws[i](h)
+	}
+	return h
+}
+
+// RequestIDHeader carries the request ID, in the request (from nginx, if it
+// sets one) and in the response.
+const RequestIDHeader = "X-Request-Id"
+
+type requestIDKey struct{}
+
+// RequestID gives each request an ID: the incoming X-Request-Id when it is 1
+// to 64 characters of [A-Za-z0-9._-], otherwise a new random one. The ID goes
+// in the response header, in the context (RequestIDFrom) and in the context's
+// logger as "request_id", so every record logged for the request carries it.
+//
+// A client can send its own X-Request-Id. To make the ID nginx's, have nginx
+// always overwrite it: proxy_set_header X-Request-Id $request_id;
+func RequestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.Header.Get(RequestIDHeader)
+		if !validID(id) {
+			id = rand.Text()
+		}
+		w.Header().Set(RequestIDHeader, id)
+		ctx := context.WithValue(r.Context(), requestIDKey{}, id)
+		ctx = logging.WithContext(ctx, logging.FromContext(ctx).With("request_id", id))
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// RequestIDFrom returns the ID RequestID gave the request, or "", e.g. to show
+// it on an error page or pass it on to another service.
+func RequestIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
+}
+
+func validID(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// AccessLog logs one "access" record per request at level, or at error for a
+// 5xx response or an aborted one: method, path (without the query, which may
+// hold tokens), status, bytes, duration, ip and user_agent. ipOf gives the ip,
+// and should be what the handlers use (a clientip.Resolver's From); nil means
+// clientip.From. Sites behind nginx, which keeps its own access log, can pass
+// slog.LevelDebug to log only failures in production.
+func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Handler) http.Handler {
+	if ipOf == nil {
+		ipOf = clientip.From
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			sw := &statusWriter{ResponseWriter: w}
+			aborted := true
+			defer func() {
+				// Also runs while a panic (http.ErrAbortHandler) unwinds.
+				lv := level
+				if aborted || sw.status >= 500 {
+					lv = max(lv, slog.LevelError)
+				}
+				log := logging.FromContext(r.Context())
+				if !log.Enabled(r.Context(), lv) {
+					return
+				}
+				args := []any{
+					"method", r.Method,
+					"path", r.URL.Path,
+					"status", sw.statusOr200(),
+					"bytes", sw.bytes,
+					"duration", time.Since(start).String(),
+					"ip", ipOf(r),
+					"user_agent", r.UserAgent(),
+				}
+				if aborted {
+					args = append(args, "aborted", true)
+				}
+				log.Log(r.Context(), lv, "access", args...)
+			}()
+			next.ServeHTTP(sw, r)
+			aborted = false
+		})
+	}
+}
+
+// Recoverer turns a panic in a handler into a 500 and an error record with the
+// stack, instead of a dropped connection. onPanic writes the response (an
+// error page); nil writes a plain 500. If the handler had already started its
+// response, a second one would corrupt it, so the connection is dropped
+// instead (panic(http.ErrAbortHandler), which net/http handles quietly).
+// http.ErrAbortHandler from the handler is passed on as is.
+func Recoverer(onPanic http.Handler) func(http.Handler) http.Handler {
+	if onPanic == nil {
+		onPanic = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		})
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sw := &statusWriter{ResponseWriter: w}
+			defer func() {
+				v := recover()
+				if v == nil {
+					return
+				}
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
+				logging.FromContext(r.Context()).Error("panic",
+					"panic", v, "path", r.URL.Path, "stack", string(debug.Stack()))
+				if sw.status != 0 {
+					panic(http.ErrAbortHandler)
+				}
+				onPanic.ServeHTTP(w, r)
+			}()
+			next.ServeHTTP(sw, r)
+		})
+	}
+}
+
+// statusWriter records the status and body size. It passes Flush, Hijack and
+// ReadFrom (sendfile) on to the real writer, and Unwrap lets
+// http.ResponseController reach it too.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+	bytes  int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	if s.status == 0 && code >= 200 { // 1xx (e.g. 103 Early Hints) is not the final status
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusWriter) Write(b []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	n, err := s.ResponseWriter.Write(b)
+	s.bytes += n
+	return n, err
+}
+
+func (s *statusWriter) ReadFrom(src io.Reader) (int64, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	n, err := io.Copy(s.ResponseWriter, src)
+	s.bytes += int(n)
+	return n, err
+}
+
+func (s *statusWriter) Flush() {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	_ = http.NewResponseController(s.ResponseWriter).Flush()
+}
+
+func (s *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(s.ResponseWriter).Hijack()
+}
+
+func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// statusOr200 is the status sent; net/http sends 200 when nothing was written.
+func (s *statusWriter) statusOr200() int {
+	if s.status == 0 {
+		return http.StatusOK
+	}
+	return s.status
+}

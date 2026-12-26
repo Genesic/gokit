@@ -12,6 +12,13 @@
 //	GET /ip       the client IP as clientip sees it
 //	GET /slow?ms= answers "ok" after ms milliseconds
 //	GET /log      logs one info and one error record
+//	GET /panic    panics
+//	GET /partial-panic  sends part of a response, then panics
+//	GET /stream?ms=     sends "first", flushes, waits ms milliseconds, sends "second"
+//	GET /version  buildinfo.Commit and buildinfo.Version
+//
+// Every route goes through middleware RequestID, AccessLog(info) and
+// Recoverer.
 package main
 
 import (
@@ -26,9 +33,11 @@ import (
 	"time"
 
 	"github.com/Genesic/gokit/app"
+	"github.com/Genesic/gokit/buildinfo"
 	"github.com/Genesic/gokit/clientip"
 	"github.com/Genesic/gokit/httpserver"
 	"github.com/Genesic/gokit/logging"
+	"github.com/Genesic/gokit/middleware"
 )
 
 func main() {
@@ -39,6 +48,7 @@ func main() {
 	log = logging.Named(log, "site")
 	slog.SetDefault(log)
 	ctx := logging.WithContext(context.Background(), log)
+	log.Info("build", "commit", buildinfo.Commit(), "version", buildinfo.Version())
 
 	ipOf := clientip.From
 	if s := os.Getenv("TRUSTED_PROXIES"); s != "" {
@@ -58,7 +68,7 @@ func main() {
 	if addr == "" {
 		addr = "127.0.0.1:0"
 	}
-	h := routes(ipOf)
+	h := middleware.Chain(routes(ipOf), middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil))
 	err = app.Run(ctx,
 		func(ctx context.Context) error { return httpserver.ListenAndServe(ctx, addr, h) },
 		app.WithClose(w.run, w.close),
@@ -84,6 +94,29 @@ func routes(ipOf func(*http.Request) string) http.Handler {
 		l.Info("hello", "path", r.URL.Path)
 		l.Error("oops", "err", "boom")
 		fmt.Fprint(w, "ok")
+	})
+	mux.HandleFunc("GET /panic", func(w http.ResponseWriter, r *http.Request) {
+		panic("boom")
+	})
+	mux.HandleFunc("GET /partial-panic", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "partial")
+		w.(http.Flusher).Flush() // the client has the status and the start of the body
+		panic("late")
+	})
+	mux.HandleFunc("GET /stream", func(w http.ResponseWriter, r *http.Request) {
+		f, ok := w.(http.Flusher) // the type assertion streaming code makes
+		if !ok {
+			http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprint(w, "first\n")
+		f.Flush()
+		ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		fmt.Fprint(w, "second\n")
+	})
+	mux.HandleFunc("GET /version", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "%s %s", buildinfo.Commit(), buildinfo.Version())
 	})
 	return mux
 }

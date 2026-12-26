@@ -24,6 +24,9 @@ import (
 
 var siteBin string
 
+// stamp is the commit the site is built with, as deploy-tool stamps it.
+const stamp = "0123456789abcdef0123456789abcdef01234567"
+
 func TestMain(m *testing.M) {
 	flag.Parse()
 	if testing.Short() {
@@ -36,7 +39,8 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	siteBin = filepath.Join(dir, "site")
-	build := exec.Command("go", "build", "-o", siteBin, "./site")
+	build := exec.Command("go", "build", "-o", siteBin,
+		"-ldflags", "-X github.com/Genesic/deploy-tool/buildinfo.stamp=DEPLOY_COMMIT:"+stamp, "./site")
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "build site:", err)
@@ -157,6 +161,16 @@ func start(t *testing.T, noWait bool, env ...string) *site {
 
 func (s *site) get(t *testing.T, path string, header ...string) string {
 	t.Helper()
+	resp, body := s.do(t, path, header...)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d %s", path, resp.StatusCode, body)
+	}
+	return body
+}
+
+// do sends GET path with header pairs and returns the response and its body.
+func (s *site) do(t *testing.T, path string, header ...string) (*http.Response, string) {
+	t.Helper()
 	req, err := http.NewRequest("GET", "http://"+s.addr+path, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -170,10 +184,7 @@ func (s *site) get(t *testing.T, path string, header ...string) string {
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s = %d %s", path, resp.StatusCode, b)
-	}
-	return string(b)
+	return resp, string(b)
 }
 
 func (s *site) signal(t *testing.T, sig syscall.Signal) {
@@ -264,6 +275,10 @@ func TestClientIPUntrustedPeer(t *testing.T) {
 	s := start(t, false, "TRUSTED_PROXIES=10.140.0.5")
 	if got := s.get(t, "/ip", "X-Real-IP", "203.0.113.7"); got != "127.0.0.1" {
 		t.Errorf("got %q, want the peer 127.0.0.1", got)
+	}
+	// The access log uses the same resolver as the handler.
+	if ip := s.out.wait(t, "access").str("ip"); ip != "127.0.0.1" {
+		t.Errorf("access log ip = %q, want 127.0.0.1", ip)
 	}
 }
 
@@ -373,4 +388,140 @@ func waitListening(t *testing.T, addr string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal(errors.New("site did not listen on " + addr))
+}
+
+// The site is built with deploy-tool's stamp, and buildinfo reads it.
+func TestBuildinfo(t *testing.T) {
+	s := start(t, false)
+	if got := s.get(t, "/version"); got != stamp+" "+stamp[:12] {
+		t.Errorf("/version = %q", got)
+	}
+	b := s.out.wait(t, "build")
+	if b.str("commit") != stamp || b.str("version") != stamp[:12] {
+		t.Errorf("build record = %v", b)
+	}
+}
+
+// Every request gets an ID, in the response and in every record logged for it.
+func TestRequestIDAndAccessLog(t *testing.T) {
+	s := start(t, false)
+	resp, _ := s.do(t, "/log", "User-Agent", "e2e", "X-Real-IP", "203.0.113.7")
+	id := resp.Header.Get("X-Request-Id")
+	if id == "" {
+		t.Fatal("no X-Request-Id in the response")
+	}
+	if got := s.out.wait(t, "hello").str("request_id"); got != id {
+		t.Errorf("handler record request_id = %q, want %q", got, id)
+	}
+	if got := s.errOut.wait(t, "oops").str("request_id"); got != id {
+		t.Errorf("error record request_id = %q, want %q", got, id)
+	}
+	a := s.out.wait(t, "access")
+	want := map[string]any{"request_id": id, "method": "GET", "path": "/log", "status": float64(200),
+		"ip": "203.0.113.7", "user_agent": "e2e", "logger": "site", "level": "INFO"}
+	for k, v := range want {
+		if a[k] != v {
+			t.Errorf("access %s = %v, want %v", k, a[k], v)
+		}
+	}
+
+	resp, _ = s.do(t, "/ip", "X-Request-Id", "from-nginx-42")
+	if got := resp.Header.Get("X-Request-Id"); got != "from-nginx-42" {
+		t.Errorf("incoming request id not kept: %q", got)
+	}
+}
+
+// A panicking handler answers 500, is logged with its request ID and stack,
+// and the site keeps serving.
+func TestPanicRecovered(t *testing.T) {
+	s := start(t, false)
+	resp, _ := s.do(t, "/panic")
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("/panic = %d, want 500", resp.StatusCode)
+	}
+	id := resp.Header.Get("X-Request-Id")
+	p := s.errOut.wait(t, "panic")
+	if p.str("panic") != "boom" || p.str("request_id") != id || !strings.Contains(p.str("stack"), "site/main.go") {
+		t.Errorf("panic record = %v", p)
+	}
+	if a := s.errOut.wait(t, "access"); a["status"] != float64(500) || a.str("level") != "ERROR" {
+		t.Errorf("access record for the panic = %v", a)
+	}
+	if got := s.get(t, "/ip", "X-Real-IP", "198.51.100.1"); got != "198.51.100.1" {
+		t.Errorf("site broken after panic: /ip = %q", got)
+	}
+}
+
+// A panic after the response started drops the connection instead of
+// appending a 500 to the partial body, and the request is logged as aborted.
+func TestPanicAfterResponseStarted(t *testing.T) {
+	s := start(t, false)
+	resp, err := http.Get("http://" + s.addr + "/partial-panic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if readErr == nil {
+		t.Errorf("body read completed (%q); want the connection dropped", body)
+	}
+	if strings.Contains(string(body), "Internal Server Error") {
+		t.Errorf("a second response was appended: %q", body)
+	}
+	if p := s.errOut.wait(t, "panic"); p.str("panic") != "late" {
+		t.Errorf("panic record = %v", p)
+	}
+	if a := s.errOut.wait(t, "access"); a["aborted"] != true || a.str("level") != "ERROR" {
+		t.Errorf("access record = %v, want ERROR aborted", a)
+	}
+	if got := s.get(t, "/ip", "X-Real-IP", "198.51.100.1"); got != "198.51.100.1" {
+		t.Errorf("site broken after the abort: /ip = %q", got)
+	}
+}
+
+// Flush reaches the client through AccessLog and Recoverer: the first part
+// arrives while the handler is still running.
+func TestStreamingThroughMiddleware(t *testing.T) {
+	s := start(t, false)
+	// The clock starts before the request: without a working Flush, even the
+	// headers only arrive when the handler ends, 3s later.
+	type result struct {
+		status int
+		line   string
+		err    error
+	}
+	first := make(chan result, 1)
+	go func() {
+		resp, err := http.Get("http://" + s.addr + "/stream?ms=3000")
+		if err != nil {
+			first <- result{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		line, err := bufio.NewReader(resp.Body).ReadString('\n')
+		first <- result{resp.StatusCode, line, err}
+	}()
+	select {
+	case r := <-first:
+		if r.err != nil || r.status != http.StatusOK || r.line != "first\n" {
+			t.Fatalf("/stream = %d %q %v", r.status, r.line, r.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first part not received while the handler runs: Flush did not reach the client")
+	}
+}
+
+// The access log keeps the path but not the query, which may hold secrets.
+func TestAccessLogOmitsQuery(t *testing.T) {
+	s := start(t, false)
+	s.get(t, "/log?token=secret123")
+	if a := s.out.wait(t, "access"); a.str("path") != "/log" {
+		t.Errorf("access path = %q, want /log", a.str("path"))
+	}
+	for _, r := range append(s.out.all(), s.errOut.all()...) {
+		b, _ := json.Marshal(r)
+		if strings.Contains(string(b), "secret123") {
+			t.Errorf("query value logged: %s", b)
+		}
+	}
 }
