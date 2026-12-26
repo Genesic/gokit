@@ -65,6 +65,35 @@ It passes only on HTTP 200 with success, an allowed hostname and the expected ac
 5 s (Config.Timeout), reads at most 64 KB, and takes the answer only as exactly one JSON object with each field once.
 Cloudflare being down means no one passes: turn the check off by config during an outage.
 
+## sitemap
+
+A sitemap for robots.txt: data files of at most 50,000 URLs and 50 MB (`sitemap1.xml`... or `.xml.gz`) and the index
+`sitemap.xml`. Written next to dir and moved in only when Close succeeds, so crawlers never see a partial file and a
+failed run changes nothing; files the new index no longer lists are removed; a second run at once gets `ErrLocked`.
+
+```go
+w, err := sitemap.Create("public/sitemaps", sitemap.Options{Site: "https://example.com", Path: "/sitemaps/", Gzip: true})
+defer w.Abort() // after Close, does nothing
+err = w.Add(sitemap.URL{Loc: "/search/0912345678", ChangeFreq: "weekly", Priority: "0.8"}) // sitemap.ErrInvalidURL: skip it
+files, err := w.Close()
+```
+
+## i18n
+
+One flat JSON file of key to text per language, the same keys in each (checked at startup).
+
+```go
+cat, err := i18n.Load(files, "i18n", // i18n/zh-Hant.json, i18n/en.json
+	i18n.Lang{Code: "zh-Hant", Name: "繁體中文", Aliases: []string{"zh-TW", "zh"}}, // the first is the default
+	i18n.Lang{Code: "en", Name: "English"})
+lang := cat.Match(r.PathValue("lang"), cookie, i18n.AcceptLanguage(r.Header.Get("Accept-Language"))...)
+text, err := cat.T(lang, "title")                                  // in view.Options.Funcs: {"t": cat.T}, then {{t .Lang "title"}}
+body, err := cat.Format(lang, "mail_body", map[string]any{"url": u}) // texts with {{.url}} are text/templates
+```
+
+Match takes the first tag that is a language's code or alias in any case, then one whose primary part is ("en" for
+"en-GB"), else the default.
+
 ## hashid
 
 Database IDs as short strings ([go-hashids](https://github.com/speps/go-hashids), default alphabet), the same strings
@@ -231,7 +260,7 @@ go run github.com/Genesic/gokit/cmd/minify -o dist/assets assets
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-config from .env files and ENV_PATH (errors hiding secrets), sealed tokens, bcrypt passwords, Turnstile (against a fake siteverify, and the real one with Cloudflare's public test keys when online), hashids, JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
+config from .env files and ENV_PATH (errors hiding secrets), sealed tokens, bcrypt passwords, Turnstile (against a fake siteverify, and the real one with Cloudflare's public test keys when online), sitemaps, translations and language choice, hashids, JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
 shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh

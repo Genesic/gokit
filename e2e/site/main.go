@@ -15,6 +15,8 @@
 //	GET /secret/{purpose}/seal?name=&ttl=  token of {name, expiry}; GET /secret/{purpose}/open/{tok}[?ptr]  name (403 invalid, 410 expired; ptr: into a **claim)
 //	POST /password/hash (pw)  bcrypt hash (400 if too long); POST /password/check (hash, pw), /password/ishash (s)  true or false
 //	POST /turnstile (token, action)  ok, 403 rejected, 503 siteverify unavailable; 404 without TURNSTILE_SECRET
+//	POST /sitemap?n=&max=&gzip&foreign&odd&fail_at=&slow=  writes n URLs to SITEMAP_DIR; 409 while another run writes
+//	GET /i18n/{key}?lang=[&name=]  code|html|name|text in the visitor's language (?lang, cookie lang, Accept-Language); /view/greet uses t
 //	GET /hashid/encode/{id}  hashid of id (400 if negative); GET /hashid/{s}  the id s stands for (404 if invalid)
 //	GET /framed   changes the X-Frame-Options SecurityHeaders set to SAMEORIGIN, in place
 //	GET /cached   Headers sets "cache-control" (lower case), the handler sets Cache-Control
@@ -47,15 +49,17 @@ import (
 	"github.com/Genesic/gokit/envconfig"
 	"github.com/Genesic/gokit/hashid"
 	"github.com/Genesic/gokit/httpserver"
+	"github.com/Genesic/gokit/i18n"
 	"github.com/Genesic/gokit/logging"
 	"github.com/Genesic/gokit/middleware"
 	"github.com/Genesic/gokit/password"
 	"github.com/Genesic/gokit/secret"
+	"github.com/Genesic/gokit/sitemap"
 	"github.com/Genesic/gokit/turnstile"
 	"github.com/Genesic/gokit/view"
 )
 
-//go:embed templates badtemplates
+//go:embed templates badtemplates i18n badi18n
 var templateFS embed.FS
 
 //go:embed static badassets
@@ -92,13 +96,23 @@ type views struct {
 	main  *view.View // pages call base.html, {{ }}
 }
 
-func newViews(cfg config) (views, error) {
+func newCatalog(cfg config) (*i18n.Catalog, error) {
+	dir := "i18n"
+	if cfg.I18nBroken != "" {
+		dir = "badi18n/" + cfg.I18nBroken
+	}
+	return i18n.Load(templateFS, dir,
+		i18n.Lang{Code: "zh-Hant", Name: "繁體中文", Aliases: []string{"zh-TW", "zh", "tw"}},
+		i18n.Lang{Code: "en", Name: "English"})
+}
+
+func newViews(cfg config, cat *i18n.Catalog) (views, error) {
 	pages, err := view.New(templateFS, view.Options{
 		Shared: []string{"templates/layout.html", "templates/partials/*.html"},
 		Pages:  []string{"templates/pages/*.html"},
 		Layout: "layout.html",
 		Delims: [2]string{"[[", "]]"},
-		Funcs:  template.FuncMap{"fail": func() (string, error) { return "", errors.New("template failed") }},
+		Funcs:  template.FuncMap{"fail": func() (string, error) { return "", errors.New("template failed") }, "t": cat.T},
 	})
 	if err != nil {
 		return views{}, err
@@ -136,6 +150,8 @@ type config struct {
 
 	Turnstile     turnstile.Config `envPrefix:"TURNSTILE_"`                                                                       // no TURNSTILE_SECRET: POST /turnstile is 404
 	SiteverifyURL string           `env:"SITEVERIFY_URL"`                                                                         // the fake siteverify, put in Turnstile.Endpoint by code
+	SitemapDir    string           `env:"SITEMAP_DIR"`                                                                            // where POST /sitemap writes
+	I18nBroken    string           `env:"I18N_BROKEN"`                                                                            // load badi18n/<this> instead of i18n
 	SealKey       string           `env:"SEAL_KEY" envDefault:"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"` // for secret.New; made up
 }
 
@@ -154,7 +170,11 @@ func main() {
 	ctx := logging.WithContext(context.Background(), log)
 	log.Info("build", "commit", buildinfo.Commit(), "version", buildinfo.Version())
 
-	vs, err := newViews(cfg)
+	cat, err := newCatalog(cfg)
+	if err != nil {
+		logging.Fatal(log, "i18n", "err", err)
+	}
+	vs, err := newViews(cfg, cat)
 	if err != nil {
 		logging.Fatal(log, "views", "err", err)
 	}
@@ -188,7 +208,7 @@ func main() {
 
 	w := &worker{stop: make(chan struct{}), stuck: cfg.WorkerStuck, failAfter: time.Duration(cfg.WorkerFailMS) * time.Millisecond}
 
-	h := middleware.Chain(routes(cfg, ipOf, vs, static, ids, tv),
+	h := middleware.Chain(routes(cfg, ipOf, vs, static, ids, tv, cat),
 		middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil),
 		middleware.SecurityHeaders)
 	err = app.Run(ctx,
@@ -201,10 +221,34 @@ func main() {
 	log.Info("app stopped")
 }
 
-func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.Handler, ids *hashid.Codec, tv *turnstile.Verifier) http.Handler {
+func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.Handler, ids *hashid.Codec, tv *turnstile.Verifier, cat *i18n.Catalog) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static", static))
-	type pageData struct{ Name string }
+	type pageData struct{ Name, Lang string }
+	langOf := func(r *http.Request) string { // the path's, then the cookie's, then the browser's
+		c, _ := r.Cookie("lang")
+		var cookie string
+		if c != nil {
+			cookie = c.Value
+		}
+		return cat.Match(append([]string{r.URL.Query().Get("lang"), cookie}, i18n.AcceptLanguage(r.Header.Get("Accept-Language"))...)...)
+	}
+	mux.HandleFunc("GET /i18n/{key}", func(w http.ResponseWriter, r *http.Request) {
+		lang := langOf(r)
+		l, _ := cat.Lang(lang)
+		var text string
+		var err error
+		if r.URL.Query().Has("name") {
+			text, err = cat.Format(lang, r.PathValue("key"), map[string]string{"name": r.URL.Query().Get("name")})
+		} else {
+			text, err = cat.T(lang, r.PathValue("key"))
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		fmt.Fprintf(w, "%s|%s|%s|%s", l.Code, l.HTML, l.Name, text)
+	})
 	mux.HandleFunc("GET /view/{page}", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if !vs.pages.Has(r.PathValue("page")) {
@@ -220,7 +264,7 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.H
 		if q.Get("cookie") == "1" {
 			http.SetCookie(w, &http.Cookie{Name: "seen", Value: "1"})
 		}
-		vs.pages.Render(w, r, http.StatusOK, r.PathValue("page"), pageData{Name: q.Get("name")})
+		vs.pages.Render(w, r, http.StatusOK, r.PathValue("page"), pageData{Name: q.Get("name"), Lang: langOf(r)})
 	})
 	mux.HandleFunc("GET /main/{page}", func(w http.ResponseWriter, r *http.Request) {
 		vs.main.Render(w, r, http.StatusOK, r.PathValue("page"), pageData{Name: r.URL.Query().Get("name")})
@@ -338,6 +382,59 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.H
 		default:
 			fmt.Fprint(w, "ok")
 		}
+	})
+	mux.HandleFunc("POST /sitemap", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		n, _ := strconv.Atoi(q.Get("n"))
+		max, _ := strconv.Atoi(q.Get("max"))
+		failAt, _ := strconv.Atoi(q.Get("fail_at"))
+		slow, _ := time.ParseDuration(q.Get("slow"))
+		sm, err := sitemap.Create(cfg.SitemapDir, sitemap.Options{
+			Site: "https://site.example", Path: "/sitemaps/", Gzip: q.Has("gzip"), MaxURLs: max,
+		})
+		if errors.Is(err, sitemap.ErrLocked) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		} else if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer sm.Abort()
+		skipped := 0
+		for i := 1; i <= n; i++ {
+			if i == failAt { // the source fails midway
+				http.Error(w, "source failed", http.StatusInternalServerError)
+				return
+			}
+			u := sitemap.URL{Loc: fmt.Sprintf("/item/%d?a=1&b=<%d>&c=圖 x", i, i), ChangeFreq: "weekly", Priority: "0.8"}
+			if i == 1 {
+				u.LastMod = time.Date(2026, 1, 2, 3, 4, 5, 0, time.FixedZone("", 8*3600))
+			}
+			if q.Has("foreign") && i%10 == 0 {
+				u.Loc = "https://other.example/item"
+			}
+			if q.Has("odd") && i == 2 {
+				u.Loc = "https://user:pw@site.example/x" // credentials: refused
+			}
+			if q.Has("odd") && i == 3 {
+				u.Loc = "/page#top" // the fragment is dropped
+			}
+			err := sm.Add(u)
+			if errors.Is(err, sitemap.ErrInvalidURL) {
+				skipped++
+				continue
+			} else if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			time.Sleep(slow)
+		}
+		files, err := sm.Close()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprintf(w, "files=%d urls=%d skipped=%d", files, sm.Count(), skipped)
 	})
 	mux.HandleFunc("POST /password/ishash", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, password.IsHash(r.PostFormValue("s")))
