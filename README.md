@@ -101,6 +101,17 @@ h := middleware.Chain(mux,
 
 Have nginx overwrite the request ID (`proxy_set_header X-Request-Id $request_id;`), or clients can choose it.
 
+More, each `func(http.Handler) http.Handler`:
+
+```go
+middleware.SecurityHeaders        // nosniff, X-Frame-Options: DENY, Referrer-Policy: strict-origin-when-cross-origin
+middleware.NoStore                // Cache-Control: no-store (APIs, admin pages)
+middleware.Headers(http.Header{}) // any fixed headers; set before the handler, which can still change them
+```
+
+HSTS belongs in nginx, which holds the TLS. For CSRF use the standard library:
+`http.NewCrossOriginProtection().Handler(h)` refuses cross-site writes (forms and uploads included) by Sec-Fetch-Site/Origin.
+
 ## view
 
 ```go

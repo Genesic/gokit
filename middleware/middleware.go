@@ -1,5 +1,7 @@
 // Package middleware holds the net/http wrappers every site uses: a request
-// ID carried in the logger, an access log, and panic recovery.
+// ID carried in the logger, an access log, panic recovery, fixed response
+// headers (SecurityHeaders, NoStore). For CSRF use the standard library's
+// http.CrossOriginProtection.
 //
 // The usual order, outermost first:
 //

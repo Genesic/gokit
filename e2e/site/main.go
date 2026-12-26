@@ -12,12 +12,15 @@
 //	GET /stream?ms=     sends "first", flushes, waits ms milliseconds, sends "second"
 //	GET /version  buildinfo.Commit and buildinfo.Version
 //	GET /config   SITE_NAME and GREETING, one per line
+//	GET /framed   changes the X-Frame-Options SecurityHeaders set to SAMEORIGIN, in place
+//	GET /cached   Headers sets "cache-control" (lower case), the handler sets Cache-Control
+//	GET /api/ping "pong", through NoStore
 //	GET /view/{page}?name=&nocache=1&cache=1&cookie=1  a page of templates/pages: layout executed, [[ ]]; 404 if none
 //	GET /main/{page}?name=            a page of templates/main: pages call base.html, {{ }}
 //	GET /static/...                   static/ with its .js and .css minified, through assets.Handler
 //
-// Every route goes through middleware RequestID, AccessLog(info) and
-// Recoverer.
+// Every route goes through middleware RequestID, AccessLog(info), Recoverer
+// and SecurityHeaders.
 package main
 
 import (
@@ -158,7 +161,9 @@ func main() {
 
 	w := &worker{stop: make(chan struct{}), stuck: cfg.WorkerStuck, failAfter: time.Duration(cfg.WorkerFailMS) * time.Millisecond}
 
-	h := middleware.Chain(routes(cfg, ipOf, vs, static), middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil))
+	h := middleware.Chain(routes(cfg, ipOf, vs, static),
+		middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil),
+		middleware.SecurityHeaders)
 	err = app.Run(ctx,
 		func(ctx context.Context) error { return httpserver.ListenAndServe(ctx, cfg.Addr, h) },
 		app.WithClose(w.run, w.close),
@@ -227,6 +232,14 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.H
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 		fmt.Fprint(w, "second\n")
 	})
+	mux.HandleFunc("GET /framed", func(w http.ResponseWriter, r *http.Request) {
+		w.Header()["X-Frame-Options"][0] = "SAMEORIGIN" // in place
+		fmt.Fprint(w, "may be framed")
+	})
+	mux.Handle("GET /cached", middleware.Headers(http.Header{"cache-control": {"no-store"}})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "max-age=60")
+	})))
+	mux.Handle("GET /api/ping", middleware.NoStore(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pong") })))
 	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "%s\n%s", cfg.SiteName, cfg.Greeting)
 	})
