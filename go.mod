@@ -7,6 +7,7 @@ require (
 	github.com/caarlos0/env/v11 v11.4.2
 	github.com/dop251/goja v0.0.0-20261224144934-61795315d335
 	github.com/joho/godotenv v1.5.1
+	github.com/speps/go-hashids/v2 v2.0.1
 	github.com/tdewolff/minify/v2 v2.25.0
 )
 

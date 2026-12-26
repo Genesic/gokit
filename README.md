@@ -24,6 +24,21 @@ err := envconfig.Load(&cfg, ".env", ".env_local") // host secrets first, dev def
 - `ENV_PATH=/path/site.env` loads that file instead, and it must exist.
 - Errors name the file or field but never quote a line or a value (they may hold a password).
 
+## hashid
+
+Database IDs as short strings ([go-hashids](https://github.com/speps/go-hashids), default alphabet), the same strings
+go-hashids v2.0.0+incompatible gives for the same salt. Keep the salt secret (an env setting, not a default in code).
+
+```go
+ids := hashid.New(cfg.HashSalt)      // safe for concurrent use; make one at startup
+s, err := ids.Encode(42)             // error if negative
+id, err := ids.Decode(s)             // hashid.ErrInvalid unless s is exactly what Encode gives for one ID
+```
+
+A string holding several numbers, in another letter case, or otherwise not canonical is refused, so each ID has one
+string. A string longer than any ID gives is refused before decoding, so long paths cost nothing. It hides IDs from
+casual eyes; it is not encryption.
+
 ## logging
 
 JSON `log/slog` logger for journald: below error to stdout, error and above to stderr.
@@ -175,7 +190,7 @@ go run github.com/Genesic/gokit/cmd/minify -o dist/assets assets
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-config from .env files and ENV_PATH (errors hiding secrets), JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
+config from .env files and ENV_PATH (errors hiding secrets), hashids, JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
 shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh

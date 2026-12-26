@@ -12,6 +12,7 @@
 //	GET /stream?ms=     sends "first", flushes, waits ms milliseconds, sends "second"
 //	GET /version  buildinfo.Commit and buildinfo.Version
 //	GET /config   SITE_NAME and GREETING, one per line
+//	GET /hashid/encode/{id}  hashid of id (400 if negative); GET /hashid/{s}  the id s stands for (404 if invalid)
 //	GET /framed   changes the X-Frame-Options SecurityHeaders set to SAMEORIGIN, in place
 //	GET /cached   Headers sets "cache-control" (lower case), the handler sets Cache-Control
 //	GET /api/ping "pong", through NoStore
@@ -41,6 +42,7 @@ import (
 	"github.com/Genesic/gokit/buildinfo"
 	"github.com/Genesic/gokit/clientip"
 	"github.com/Genesic/gokit/envconfig"
+	"github.com/Genesic/gokit/hashid"
 	"github.com/Genesic/gokit/httpserver"
 	"github.com/Genesic/gokit/logging"
 	"github.com/Genesic/gokit/middleware"
@@ -114,16 +116,17 @@ func newViews(cfg config) (views, error) {
 type config struct {
 	Addr           string   `env:"ADDR" envDefault:"127.0.0.1:0"` // the address in use is logged
 	LogLevel       string   `env:"LOG_LEVEL"`
-	TrustedProxies []string `env:"TRUSTED_PROXIES"`  // for clientip.New; none: clientip.From
-	WorkerFailMS   int      `env:"WORKER_FAIL_MS"`   // the worker fails by itself after this long
-	WorkerStuck    bool     `env:"WORKER_STUCK"`     // the worker never finishes closing
-	ViewBroken     string   `env:"VIEW_BROKEN"`      // a file of badtemplates/ to parse too: bad.html has a syntax error, feed.xml is not HTML
-	AssetsBroken   bool     `env:"ASSETS_BROKEN"`    // serve badassets/, which has a JS syntax error
-	StaticDir      string   `env:"STATIC_DIR"`       // serve this directory from disk instead of static/
-	StaticCache    string   `env:"STATIC_CACHE"`     // assets.Options.CacheControl
-	SiteName       string   `env:"SITE_NAME"`        // shown by GET /config
-	Greeting       string   `env:"GREETING"`         // shown by GET /config
-	Secret         string   `env:"SECRET_FILE,file"` // read from the file SECRET_FILE names
+	TrustedProxies []string `env:"TRUSTED_PROXIES"`                  // for clientip.New; none: clientip.From
+	WorkerFailMS   int      `env:"WORKER_FAIL_MS"`                   // the worker fails by itself after this long
+	WorkerStuck    bool     `env:"WORKER_STUCK"`                     // the worker never finishes closing
+	ViewBroken     string   `env:"VIEW_BROKEN"`                      // a file of badtemplates/ to parse too: bad.html has a syntax error, feed.xml is not HTML
+	AssetsBroken   bool     `env:"ASSETS_BROKEN"`                    // serve badassets/, which has a JS syntax error
+	StaticDir      string   `env:"STATIC_DIR"`                       // serve this directory from disk instead of static/
+	StaticCache    string   `env:"STATIC_CACHE"`                     // assets.Options.CacheControl
+	SiteName       string   `env:"SITE_NAME"`                        // shown by GET /config
+	Greeting       string   `env:"GREETING"`                         // shown by GET /config
+	HashSalt       string   `env:"HASH_SALT" envDefault:"gokit-e2e"` // for hashid.New
+	Secret         string   `env:"SECRET_FILE,file"`                 // read from the file SECRET_FILE names
 }
 
 func main() {
@@ -149,6 +152,7 @@ func main() {
 	if err != nil {
 		logging.Fatal(log, "assets", "err", err)
 	}
+	ids := hashid.New(cfg.HashSalt)
 
 	ipOf := clientip.From
 	if len(cfg.TrustedProxies) > 0 {
@@ -161,7 +165,7 @@ func main() {
 
 	w := &worker{stop: make(chan struct{}), stuck: cfg.WorkerStuck, failAfter: time.Duration(cfg.WorkerFailMS) * time.Millisecond}
 
-	h := middleware.Chain(routes(cfg, ipOf, vs, static),
+	h := middleware.Chain(routes(cfg, ipOf, vs, static, ids),
 		middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil),
 		middleware.SecurityHeaders)
 	err = app.Run(ctx,
@@ -174,7 +178,7 @@ func main() {
 	log.Info("app stopped")
 }
 
-func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.Handler) http.Handler {
+func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.Handler, ids *hashid.Codec) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static", static))
 	type pageData struct{ Name string }
@@ -240,6 +244,27 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.H
 		w.Header().Set("Cache-Control", "max-age=60")
 	})))
 	mux.Handle("GET /api/ping", middleware.NoStore(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "pong") })))
+	mux.HandleFunc("GET /hashid/encode/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			http.Error(w, "bad id", http.StatusBadRequest)
+			return
+		}
+		s, err := ids.Encode(id)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, s)
+	})
+	mux.HandleFunc("GET /hashid/{s}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := ids.Decode(r.PathValue("s"))
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, id)
+	})
 	mux.HandleFunc("GET /config", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "%s\n%s", cfg.SiteName, cfg.Greeting)
 	})

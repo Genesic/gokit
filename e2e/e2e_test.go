@@ -68,6 +68,9 @@ func newStream(r io.Reader) *stream {
 	s := &stream{more: make(chan struct{})}
 	go func() {
 		sc := bufio.NewScanner(r)
+		// after a line too long for the scanner (an access log of a long
+		// path), keep reading so the site never blocks on a full pipe
+		defer io.Copy(io.Discard, r)
 		for sc.Scan() {
 			var rec record
 			if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
