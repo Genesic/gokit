@@ -48,6 +48,23 @@ For random tokens use the standard library's `crypto/rand.Text()`; to compare se
 reads), `password.Compare(hash, pw)`, and `password.IsHash(s)` to tell stored hashes from values a site still has to
 convert. bcrypt is slow on purpose: limit how often a client may try.
 
+## turnstile
+
+Cloudflare Turnstile checks (reurl's hardened verifier).
+
+```go
+type config struct {
+	Turnstile turnstile.Config `envPrefix:"TURNSTILE_"` // TURNSTILE_SITE_KEY, _SECRET, _HOSTNAMES (required), _ALLOW_TEST_KEY
+}
+tv, err := turnstile.New(cfg.Turnstile) // refuses Cloudflare's test keys unless AllowTestKey; see Config.UsesTestKey
+err = tv.Verify(r.Context(), r.PostFormValue("cf-turnstile-response"), clientIP, "login")
+// nil, or an error matching turnstile.ErrRejected (and ErrUnavailable if Cloudflare gave no answer)
+```
+
+It passes only on HTTP 200 with success, an allowed hostname and the expected action. It follows no redirects, waits
+5 s (Config.Timeout), reads at most 64 KB, and takes the answer only as exactly one JSON object with each field once.
+Cloudflare being down means no one passes: turn the check off by config during an outage.
+
 ## hashid
 
 Database IDs as short strings ([go-hashids](https://github.com/speps/go-hashids), default alphabet), the same strings
@@ -214,7 +231,7 @@ go run github.com/Genesic/gokit/cmd/minify -o dist/assets assets
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-config from .env files and ENV_PATH (errors hiding secrets), sealed tokens, bcrypt passwords, hashids, JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
+config from .env files and ENV_PATH (errors hiding secrets), sealed tokens, bcrypt passwords, Turnstile (against a fake siteverify, and the real one with Cloudflare's public test keys when online), hashids, JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
 shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh

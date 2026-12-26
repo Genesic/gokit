@@ -14,6 +14,7 @@
 //	GET /config   SITE_NAME and GREETING, one per line
 //	GET /secret/{purpose}/seal?name=&ttl=  token of {name, expiry}; GET /secret/{purpose}/open/{tok}[?ptr]  name (403 invalid, 410 expired; ptr: into a **claim)
 //	POST /password/hash (pw)  bcrypt hash (400 if too long); POST /password/check (hash, pw), /password/ishash (s)  true or false
+//	POST /turnstile (token, action)  ok, 403 rejected, 503 siteverify unavailable; 404 without TURNSTILE_SECRET
 //	GET /hashid/encode/{id}  hashid of id (400 if negative); GET /hashid/{s}  the id s stands for (404 if invalid)
 //	GET /framed   changes the X-Frame-Options SecurityHeaders set to SAMEORIGIN, in place
 //	GET /cached   Headers sets "cache-control" (lower case), the handler sets Cache-Control
@@ -50,6 +51,7 @@ import (
 	"github.com/Genesic/gokit/middleware"
 	"github.com/Genesic/gokit/password"
 	"github.com/Genesic/gokit/secret"
+	"github.com/Genesic/gokit/turnstile"
 	"github.com/Genesic/gokit/view"
 )
 
@@ -132,7 +134,9 @@ type config struct {
 	HashSalt       string   `env:"HASH_SALT" envDefault:"gokit-e2e"` // for hashid.New
 	Secret         string   `env:"SECRET_FILE,file"`                 // read from the file SECRET_FILE names
 
-	SealKey string `env:"SEAL_KEY" envDefault:"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"` // for secret.New; made up
+	Turnstile     turnstile.Config `envPrefix:"TURNSTILE_"`                                                                       // no TURNSTILE_SECRET: POST /turnstile is 404
+	SiteverifyURL string           `env:"SITEVERIFY_URL"`                                                                         // the fake siteverify, put in Turnstile.Endpoint by code
+	SealKey       string           `env:"SEAL_KEY" envDefault:"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"` // for secret.New; made up
 }
 
 func main() {
@@ -162,6 +166,16 @@ func main() {
 	if _, err := secret.New(cfg.SealKey, "e2e"); err != nil {
 		logging.Fatal(log, "secret", "err", err)
 	}
+	var tv *turnstile.Verifier
+	if cfg.Turnstile.Secret != "" {
+		if cfg.SiteverifyURL != "" {
+			cfg.Turnstile.Endpoint = cfg.SiteverifyURL
+		}
+		tv, err = turnstile.New(cfg.Turnstile)
+		if err != nil {
+			logging.Fatal(log, "turnstile", "err", err)
+		}
+	}
 
 	ipOf := clientip.From
 	if len(cfg.TrustedProxies) > 0 {
@@ -174,7 +188,7 @@ func main() {
 
 	w := &worker{stop: make(chan struct{}), stuck: cfg.WorkerStuck, failAfter: time.Duration(cfg.WorkerFailMS) * time.Millisecond}
 
-	h := middleware.Chain(routes(cfg, ipOf, vs, static, ids),
+	h := middleware.Chain(routes(cfg, ipOf, vs, static, ids, tv),
 		middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil),
 		middleware.SecurityHeaders)
 	err = app.Run(ctx,
@@ -187,7 +201,7 @@ func main() {
 	log.Info("app stopped")
 }
 
-func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.Handler, ids *hashid.Codec) http.Handler {
+func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.Handler, ids *hashid.Codec, tv *turnstile.Verifier) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static", static))
 	type pageData struct{ Name string }
@@ -308,6 +322,22 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.H
 	})
 	mux.HandleFunc("POST /password/check", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, password.Compare(r.PostFormValue("hash"), r.PostFormValue("pw")))
+	})
+	mux.HandleFunc("POST /turnstile", func(w http.ResponseWriter, r *http.Request) {
+		if tv == nil {
+			http.NotFound(w, r)
+			return
+		}
+		err := tv.Verify(r.Context(), r.PostFormValue("token"), ipOf(r), r.PostFormValue("action"))
+		w.Header().Set("Rejected", fmt.Sprint(errors.Is(err, turnstile.ErrRejected)))
+		switch {
+		case errors.Is(err, turnstile.ErrUnavailable):
+			http.Error(w, "unavailable: "+err.Error(), http.StatusServiceUnavailable)
+		case err != nil: // wraps ErrRejected
+			http.Error(w, "rejected: "+err.Error(), http.StatusForbidden)
+		default:
+			fmt.Fprint(w, "ok")
+		}
 	})
 	mux.HandleFunc("POST /password/ishash", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, password.IsHash(r.PostFormValue("s")))
