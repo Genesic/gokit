@@ -8,6 +8,8 @@
 //	WORKER_STUCK     "1": the worker never finishes closing
 //	VIEW_BROKEN      a file of badtemplates/ to parse as well: bad.html has a
 //	                 syntax error, feed.xml is not HTML
+//	ASSETS_BROKEN    "1": serve badassets/, which has a JS syntax error
+//	STATIC_DIR       serve this directory from disk instead of static/
 //
 // Routes:
 //
@@ -20,6 +22,7 @@
 //	GET /version  buildinfo.Commit and buildinfo.Version
 //	GET /view/{page}?name=&nocache=1&cache=1&cookie=1  a page of templates/pages: layout executed, [[ ]]; 404 if none
 //	GET /main/{page}?name=            a page of templates/main: pages call base.html, {{ }}
+//	GET /static/...                   static/ with its .js and .css minified
 //
 // Every route goes through middleware RequestID, AccessLog(info) and
 // Recoverer.
@@ -31,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -39,6 +43,7 @@ import (
 	"time"
 
 	"github.com/Genesic/gokit/app"
+	"github.com/Genesic/gokit/assets"
 	"github.com/Genesic/gokit/buildinfo"
 	"github.com/Genesic/gokit/clientip"
 	"github.com/Genesic/gokit/httpserver"
@@ -49,6 +54,26 @@ import (
 
 //go:embed templates badtemplates
 var templateFS embed.FS
+
+//go:embed static badassets
+var staticFS embed.FS
+
+// newStatic minifies static/ from the embedded files, or STATIC_DIR from disk;
+// ASSETS_BROKEN=1 takes badassets/ instead, which has a JS syntax error.
+func newStatic() (fs.FS, error) {
+	if d := os.Getenv("STATIC_DIR"); d != "" {
+		return assets.Minify(os.DirFS(d))
+	}
+	dir := "static"
+	if os.Getenv("ASSETS_BROKEN") == "1" {
+		dir = "badassets"
+	}
+	sub, err := fs.Sub(staticFS, dir)
+	if err != nil {
+		return nil, err
+	}
+	return assets.Minify(sub)
+}
 
 // views are the two template layouts the site serves.
 type views struct {
@@ -96,6 +121,10 @@ func main() {
 	if err != nil {
 		logging.Fatal(log, "views", "err", err)
 	}
+	static, err := newStatic()
+	if err != nil {
+		logging.Fatal(log, "assets", "err", err)
+	}
 
 	ipOf := clientip.From
 	if s := os.Getenv("TRUSTED_PROXIES"); s != "" {
@@ -115,7 +144,7 @@ func main() {
 	if addr == "" {
 		addr = "127.0.0.1:0"
 	}
-	h := middleware.Chain(routes(ipOf, vs), middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil))
+	h := middleware.Chain(routes(ipOf, vs, static), middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil))
 	err = app.Run(ctx,
 		func(ctx context.Context) error { return httpserver.ListenAndServe(ctx, addr, h) },
 		app.WithClose(w.run, w.close),
@@ -126,8 +155,9 @@ func main() {
 	log.Info("app stopped")
 }
 
-func routes(ipOf func(*http.Request) string, vs views) http.Handler {
+func routes(ipOf func(*http.Request) string, vs views, static fs.FS) http.Handler {
 	mux := http.NewServeMux()
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
 	type pageData struct{ Name string }
 	mux.HandleFunc("GET /view/{page}", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

@@ -103,10 +103,35 @@ v.Render(w, r, http.StatusOK, "home", data) // buffered: a template error logs a
 - Each page is its own template set, so pages can define the same blocks. Template errors stop `New`, naming the file.
 - For pages with different bases, or one set per language, make one View each.
 
+## assets
+
+Minifies the site's own `.js` and `.css` files ([tdewolff/minify](https://github.com/tdewolff/minify); JS is about
+half the size, and a fifth smaller after gzip). `*.min.js` and `*.min.css` are left as they are. A syntax error stops
+startup, naming the file. There are no source maps: errors point at line 1 and a column of the minified file, where
+local names are shortened but strings, property and method names remain.
+
+Assets served from Go, minified once at startup:
+
+```go
+//go:embed static
+var staticFS embed.FS
+
+sub, _ := fs.Sub(staticFS, "static")
+static, err := assets.Minify(sub)
+mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+```
+
+Assets served by nginx, minified before deploying (the output directory must not exist nor lie inside the source;
+nothing is left on failure; symlinks are not supported):
+
+```sh
+go run github.com/Genesic/gokit/cmd/minify -o dist/assets assets
+```
+
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, the build stamp, graceful
+JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), the build stamp, graceful
 shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh

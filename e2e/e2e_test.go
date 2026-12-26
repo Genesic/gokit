@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-var siteBin string
+var siteBin, minifyBin string
 
 // stamp is the commit the site is built with, as deploy-tool stamps it.
 const stamp = "0123456789abcdef0123456789abcdef01234567"
@@ -39,12 +39,12 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	siteBin = filepath.Join(dir, "site")
-	build := exec.Command("go", "build", "-o", siteBin,
-		"-ldflags", "-X github.com/Genesic/deploy-tool/buildinfo.stamp=DEPLOY_COMMIT:"+stamp, "./site")
+	siteBin, minifyBin = filepath.Join(dir, "site"), filepath.Join(dir, "minify")
+	build := exec.Command("go", "build", "-o", dir,
+		"-ldflags", "-X github.com/Genesic/deploy-tool/buildinfo.stamp=DEPLOY_COMMIT:"+stamp, "./site", "../cmd/minify")
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	if err := build.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "build site:", err)
+		fmt.Fprintln(os.Stderr, "build:", err)
 		os.Exit(1)
 	}
 	code := m.Run()
