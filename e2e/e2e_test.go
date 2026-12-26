@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -91,11 +92,18 @@ func (s *stream) all() []record {
 // wait returns the first record with msg, waiting up to 5s.
 func (s *stream) wait(t *testing.T, msg string) record {
 	t.Helper()
+	return s.waitFor(t, msg, func(r record) bool { return r.str("msg") == msg })
+}
+
+// waitFor returns the first record match accepts, waiting up to 5s; what
+// describes it in the failure.
+func (s *stream) waitFor(t *testing.T, what string, match func(record) bool) record {
+	t.Helper()
 	deadline := time.After(5 * time.Second)
 	for {
 		s.mu.Lock()
 		for _, r := range s.recs {
-			if r.str("msg") == msg {
+			if match(r) {
 				s.mu.Unlock()
 				return r
 			}
@@ -105,7 +113,7 @@ func (s *stream) wait(t *testing.T, msg string) record {
 		select {
 		case <-more:
 		case <-deadline:
-			t.Fatalf("no record %q; got %v", msg, s.all())
+			t.Fatalf("no record %q; got %v", what, s.all())
 		}
 	}
 }
@@ -522,6 +530,117 @@ func TestAccessLogOmitsQuery(t *testing.T) {
 		b, _ := json.Marshal(r)
 		if strings.Contains(string(b), "secret123") {
 			t.Errorf("query value logged: %s", b)
+		}
+	}
+}
+
+// The layout is executed with the page's blocks and the shared partial; asset
+// adds the build's version; Vue's {{ }} passes through [[ ]] templates.
+func TestViewLayout(t *testing.T) {
+	s := start(t, false)
+	resp, body := s.do(t, "/view/home?name=Ann")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	for _, want := range []string{
+		"<title>Home</title>",
+		`<link rel="stylesheet" href="/css/site.css?v=` + stamp[:12] + `">`,
+		"<nav>\n  <a href=\"/\">Home</a>",
+		"<p>Hello Ann</p>",
+		`<span id="vue">{{ count }}</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in %s", want, body)
+		}
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "text/html; charset=utf-8" {
+		t.Errorf("Content-Type = %q", ct)
+	}
+}
+
+func TestViewEscapes(t *testing.T) {
+	s := start(t, false)
+	body := s.get(t, "/view/home?name="+url.QueryEscape("<script>alert(1)</script>"))
+	if strings.Contains(body, "<script>alert(1)") || !strings.Contains(body, "Hello &lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Errorf("data not escaped: %s", body)
+	}
+}
+
+// Pages that call base.html themselves, in subdirectories, with {{ }}; a
+// page that calls no base renders alone.
+func TestViewPageCallsBase(t *testing.T) {
+	s := start(t, false)
+	body := s.get(t, "/main/profile?name=Bob")
+	if !strings.Contains(body, "<main><p>profile of Bob</p></main>") {
+		t.Errorf("profile = %q", body)
+	}
+	body = s.get(t, "/main/signin")
+	if strings.TrimSpace(body) != `<form id="signin"></form>` {
+		t.Errorf("signin = %q", body)
+	}
+	// base.html matches Pages too, but a shared file is not a page.
+	if resp, body := s.do(t, "/main/base"); resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("shared base.html served as a page: %d %q", resp.StatusCode, body)
+	}
+}
+
+// A template that fails halfway sends no half page: a plain 500 that is not
+// cached and sets no cookie, and an error record with the request's ID. An
+// unknown page in /main (no Has check) is a 500 as well.
+func TestViewRenderError(t *testing.T) {
+	s := start(t, false)
+	for _, path := range []string{"/view/broken?cache=1&cookie=1", "/main/nosuchpage"} {
+		resp, body := s.do(t, path)
+		if resp.StatusCode != http.StatusInternalServerError || strings.Contains(body, "before the error") {
+			t.Errorf("%s = %d %q", path, resp.StatusCode, body)
+		}
+		if cc := resp.Header.Get("Cache-Control"); cc != "no-store" || resp.Header.Get("Set-Cookie") != "" {
+			t.Errorf("%s: Cache-Control %q, Set-Cookie %q", path, cc, resp.Header.Get("Set-Cookie"))
+		}
+		id := resp.Header.Get("X-Request-Id")
+		s.errOut.waitFor(t, "render failed "+id, func(r record) bool {
+			return r.str("msg") == "render failed" && r.str("request_id") == id
+		})
+	}
+}
+
+// Has lets a site answer 404 for a page name from the URL, without an error
+// record.
+func TestViewUnknownPageNotFound(t *testing.T) {
+	s := start(t, false)
+	resp, _ := s.do(t, "/view/wp-login")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", resp.StatusCode)
+	}
+	s.out.wait(t, "access") // the request is over
+	for _, r := range s.errOut.all() {
+		if r.str("msg") == "render failed" {
+			t.Errorf("unknown page logged an error: %v", r)
+		}
+	}
+}
+
+func TestViewKeepsHeaders(t *testing.T) {
+	s := start(t, false)
+	resp, _ := s.do(t, "/view/home?nocache=1")
+	if cc := resp.Header.Get("Cache-Control"); resp.StatusCode != http.StatusOK || cc != "no-store" {
+		t.Errorf("Cache-Control = %q", cc)
+	}
+}
+
+// A template syntax error, or a file that is not HTML, stops the site at
+// startup.
+func TestViewSyntaxErrorAtStartup(t *testing.T) {
+	for file, want := range map[string]string{
+		"bad.html": "bad.html",
+		"feed.xml": "feed.xml: not an .html or .htm file",
+	} {
+		s := start(t, true, "VIEW_BROKEN="+file)
+		if st := s.exit(t, 5*time.Second); st.ExitCode() != 1 {
+			t.Fatalf("%s: exit code = %d, want 1", file, st.ExitCode())
+		}
+		if f := s.errOut.wait(t, "views"); f.str("level") != "FATAL" || !strings.Contains(f.str("err"), want) {
+			t.Errorf("%s: fatal record = %v", file, f)
 		}
 	}
 }

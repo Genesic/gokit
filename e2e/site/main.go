@@ -6,6 +6,8 @@
 //	TRUSTED_PROXIES  comma-separated proxies for clientip.New (default: clientip.From)
 //	WORKER_FAIL_MS   the worker fails by itself after this many milliseconds
 //	WORKER_STUCK     "1": the worker never finishes closing
+//	VIEW_BROKEN      a file of badtemplates/ to parse as well: bad.html has a
+//	                 syntax error, feed.xml is not HTML
 //
 // Routes:
 //
@@ -16,6 +18,8 @@
 //	GET /partial-panic  sends part of a response, then panics
 //	GET /stream?ms=     sends "first", flushes, waits ms milliseconds, sends "second"
 //	GET /version  buildinfo.Commit and buildinfo.Version
+//	GET /view/{page}?name=&nocache=1&cache=1&cookie=1  a page of templates/pages: layout executed, [[ ]]; 404 if none
+//	GET /main/{page}?name=            a page of templates/main: pages call base.html, {{ }}
 //
 // Every route goes through middleware RequestID, AccessLog(info) and
 // Recoverer.
@@ -23,8 +27,10 @@ package main
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"fmt"
+	"html/template"
 	"log/slog"
 	"net/http"
 	"os"
@@ -38,7 +44,43 @@ import (
 	"github.com/Genesic/gokit/httpserver"
 	"github.com/Genesic/gokit/logging"
 	"github.com/Genesic/gokit/middleware"
+	"github.com/Genesic/gokit/view"
 )
+
+//go:embed templates badtemplates
+var templateFS embed.FS
+
+// views are the two template layouts the site serves.
+type views struct {
+	pages *view.View // layout executed, [[ ]] delimiters
+	main  *view.View // pages call base.html, {{ }}
+}
+
+func newViews() (views, error) {
+	pages, err := view.New(templateFS, view.Options{
+		Shared: []string{"templates/layout.html", "templates/partials/*.html"},
+		Pages:  []string{"templates/pages/*.html"},
+		Layout: "layout.html",
+		Delims: [2]string{"[[", "]]"},
+		Funcs:  template.FuncMap{"fail": func() (string, error) { return "", errors.New("template failed") }},
+	})
+	if err != nil {
+		return views{}, err
+	}
+	main, err := view.New(templateFS, view.Options{
+		Shared: []string{"templates/main/base.html"},
+		Pages:  []string{"templates/main/*.html", "templates/main/*/*.html"},
+	})
+	if err != nil {
+		return views{}, err
+	}
+	if f := os.Getenv("VIEW_BROKEN"); f != "" {
+		if _, err := view.New(templateFS, view.Options{Pages: []string{"badtemplates/" + f}, Delims: [2]string{"[[", "]]"}}); err != nil {
+			return views{}, err
+		}
+	}
+	return views{pages: pages, main: main}, nil
+}
 
 func main() {
 	log, err := logging.New(os.Getenv("LOG_LEVEL"))
@@ -49,6 +91,11 @@ func main() {
 	slog.SetDefault(log)
 	ctx := logging.WithContext(context.Background(), log)
 	log.Info("build", "commit", buildinfo.Commit(), "version", buildinfo.Version())
+
+	vs, err := newViews()
+	if err != nil {
+		logging.Fatal(log, "views", "err", err)
+	}
 
 	ipOf := clientip.From
 	if s := os.Getenv("TRUSTED_PROXIES"); s != "" {
@@ -68,7 +115,7 @@ func main() {
 	if addr == "" {
 		addr = "127.0.0.1:0"
 	}
-	h := middleware.Chain(routes(ipOf), middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil))
+	h := middleware.Chain(routes(ipOf, vs), middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil))
 	err = app.Run(ctx,
 		func(ctx context.Context) error { return httpserver.ListenAndServe(ctx, addr, h) },
 		app.WithClose(w.run, w.close),
@@ -79,8 +126,29 @@ func main() {
 	log.Info("app stopped")
 }
 
-func routes(ipOf func(*http.Request) string) http.Handler {
+func routes(ipOf func(*http.Request) string, vs views) http.Handler {
 	mux := http.NewServeMux()
+	type pageData struct{ Name string }
+	mux.HandleFunc("GET /view/{page}", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if !vs.pages.Has(r.PathValue("page")) {
+			http.NotFound(w, r)
+			return
+		}
+		if q.Get("nocache") == "1" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		if q.Get("cache") == "1" {
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+		}
+		if q.Get("cookie") == "1" {
+			http.SetCookie(w, &http.Cookie{Name: "seen", Value: "1"})
+		}
+		vs.pages.Render(w, r, http.StatusOK, r.PathValue("page"), pageData{Name: q.Get("name")})
+	})
+	mux.HandleFunc("GET /main/{page}", func(w http.ResponseWriter, r *http.Request) {
+		vs.main.Render(w, r, http.StatusOK, r.PathValue("page"), pageData{Name: r.URL.Query().Get("name")})
+	})
 	mux.HandleFunc("GET /ip", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, ipOf(r))
 	})

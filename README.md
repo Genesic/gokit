@@ -79,10 +79,34 @@ h := middleware.Chain(mux,
 
 Have nginx overwrite the request ID (`proxy_set_header X-Request-Id $request_id;`), or clients can choose it.
 
+## view
+
+```go
+//go:embed templates
+var templateFS embed.FS
+
+v, err := view.New(templateFS, view.Options{
+	Shared: []string{"templates/layout.html", "templates/partials/*.html"}, // every page gets these
+	Pages:  []string{"templates/pages/*.html"},  // page name = file name without .html: "home"
+	Layout: "layout.html",                        // template to execute; "" = the page file (pages call the base themselves)
+	Delims: [2]string{"[[", "]]"},                // leave {{ }} to Vue; zero = {{ }}
+	Funcs:  template.FuncMap{"t": text.get},      // may replace the built-in asset
+})
+
+v.Render(w, r, http.StatusOK, "home", data) // buffered: a template error logs and answers a plain 500
+```
+
+- `[[asset "/js/app.js"]]` gives `/js/app.js?v=<buildinfo.Version()>`.
+- Files must be `.html` or `.htm`: html/template escapes other formats, so use text/template for XML.
+- Check `v.Has(name)` when the name comes from the URL, so unknown pages are a 404, not a logged 500. A failed render
+  answers 500 with `Cache-Control: no-store` and no cookie.
+- Each page is its own template set, so pages can define the same blocks. Template errors stop `New`, naming the file.
+- For pages with different bases, or one set per language, make one View each.
+
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, the build stamp, graceful
+JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, the build stamp, graceful
 shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh
