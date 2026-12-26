@@ -14,7 +14,7 @@
 //	GET /config   SITE_NAME and GREETING, one per line
 //	GET /view/{page}?name=&nocache=1&cache=1&cookie=1  a page of templates/pages: layout executed, [[ ]]; 404 if none
 //	GET /main/{page}?name=            a page of templates/main: pages call base.html, {{ }}
-//	GET /static/...                   static/ with its .js and .css minified
+//	GET /static/...                   static/ with its .js and .css minified, through assets.Handler
 //
 // Every route goes through middleware RequestID, AccessLog(info) and
 // Recoverer.
@@ -52,7 +52,15 @@ var staticFS embed.FS
 
 // newStatic minifies static/ from the embedded files, or STATIC_DIR from disk;
 // ASSETS_BROKEN=1 takes badassets/ instead, which has a JS syntax error.
-func newStatic(cfg config) (fs.FS, error) {
+func newStatic(cfg config) (http.Handler, error) {
+	min, err := minifyStatic(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return assets.Handler(min, assets.Options{CacheControl: cfg.StaticCache})
+}
+
+func minifyStatic(cfg config) (fs.FS, error) {
 	if cfg.StaticDir != "" {
 		return assets.Minify(os.DirFS(cfg.StaticDir))
 	}
@@ -109,6 +117,7 @@ type config struct {
 	ViewBroken     string   `env:"VIEW_BROKEN"`      // a file of badtemplates/ to parse too: bad.html has a syntax error, feed.xml is not HTML
 	AssetsBroken   bool     `env:"ASSETS_BROKEN"`    // serve badassets/, which has a JS syntax error
 	StaticDir      string   `env:"STATIC_DIR"`       // serve this directory from disk instead of static/
+	StaticCache    string   `env:"STATIC_CACHE"`     // assets.Options.CacheControl
 	SiteName       string   `env:"SITE_NAME"`        // shown by GET /config
 	Greeting       string   `env:"GREETING"`         // shown by GET /config
 	Secret         string   `env:"SECRET_FILE,file"` // read from the file SECRET_FILE names
@@ -160,9 +169,9 @@ func main() {
 	log.Info("app stopped")
 }
 
-func routes(cfg config, ipOf func(*http.Request) string, vs views, static fs.FS) http.Handler {
+func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.Handler) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	mux.Handle("GET /static/", http.StripPrefix("/static", static))
 	type pageData struct{ Name string }
 	mux.HandleFunc("GET /view/{page}", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

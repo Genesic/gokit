@@ -132,16 +132,27 @@ half the size, and a fifth smaller after gzip). `*.min.js` and `*.min.css` are l
 startup, naming the file. There are no source maps: errors point at line 1 and a column of the minified file, where
 local names are shortened but strings, property and method names remain.
 
-Assets served from Go, minified once at startup:
+Assets served from Go, minified once at startup and served from memory:
 
 ```go
 //go:embed static
 var staticFS embed.FS
 
 sub, _ := fs.Sub(staticFS, "static")
-static, err := assets.Minify(sub)
-mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+min, err := assets.Minify(sub)
+static, err := assets.Handler(min, assets.Options{}) // or CacheControl
+mux.Handle("GET /static/", http.StripPrefix("/static", static))
 ```
+
+`assets.Handler` reads every file once and sends:
+
+- a fixed Content-Type per extension (not the host's mime.types; other files are sniffed);
+- a strong ETag (the gzipped bytes have their own), so revalidation gets a 304 and resumed downloads (If-Range) a 206;
+  Range and HEAD work, with Content-Length gzipped or not;
+- `Cache-Control: public, max-age=0` (or `Options.CacheControl`); a year and `immutable` when `?v=` is this release's
+  `buildinfo.Version()`, as view's `asset` writes (another release's `v` gets the plain value);
+- text gzipped once at startup, to clients that accept gzip, when that is smaller (`Vary: Accept-Encoding`; never for a Range);
+- 404 for directories (symlinked ones too) and missing files. Mount it at `GET /` for root files such as `/favicon.ico`.
 
 Assets served by nginx, minified before deploying (the output directory must not exist nor lie inside the source;
 nothing is left on failure; symlinks are not supported):
@@ -153,7 +164,7 @@ go run github.com/Genesic/gokit/cmd/minify -o dist/assets assets
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-config from .env files and ENV_PATH (errors hiding secrets), JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), the build stamp, graceful
+config from .env files and ENV_PATH (errors hiding secrets), JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
 shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh

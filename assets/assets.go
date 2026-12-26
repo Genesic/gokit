@@ -1,11 +1,13 @@
 // Package assets minifies a site's own JavaScript and CSS files
-// (github.com/tdewolff/minify). Minified JS is about half the size, and a
-// fifth smaller even after gzip, as local names are shortened.
+// (github.com/tdewolff/minify) and serves static files. Minified JS is about
+// half the size, and a fifth smaller even after gzip, as local names are
+// shortened.
 //
 // Sites that serve their assets from Go call Minify once at startup:
 //
-//	static, err := assets.Minify(embedded)
-//	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+//	min, err := assets.Minify(embedded)
+//	static, err := assets.Handler(min, assets.Options{})
+//	mux.Handle("GET /static/", http.StripPrefix("/static", static))
 //
 // Sites whose assets nginx serves run cmd/minify before deploying, which
 // writes a copy of a directory through Minify.
