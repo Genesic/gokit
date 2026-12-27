@@ -338,6 +338,7 @@ func TestPGConnectErrors(t *testing.T) {
 		"no such host":      {"postgres://postgres:LEAKED-e2e@nohost.invalid:5432/postgres", "host lookup failed"},
 		"closed port":       {"postgres://postgres:LEAKED-e2e@" + closed + "/postgres?sslmode=disable", "connection refused"},
 		"bad port":          {"postgres://postgres:LEAKED-e2e@127.0.0.1:abc/postgres", "does not parse"},
+		"blank DSN":         {"  ", "DSN is empty"},
 		"space in password": {"host=127.0.0.1 user=postgres password=Secret LEAKED-e2e", "does not parse"},
 	}
 	for name, c := range cases {
@@ -352,6 +353,12 @@ func TestPGConnectErrors(t *testing.T) {
 			}
 		})
 	}
+	t.Run("empty DSN", func(t *testing.T) {
+		t.Parallel()
+		if _, f := startFails(t, "", "db config", "DB_DSN="); !strings.Contains(f.Str("err"), "DB_DSN") {
+			t.Errorf("err = %q", f.Str("err"))
+		}
+	})
 	t.Run("wrong password", func(t *testing.T) {
 		t.Parallel()
 		db := postgres(t)

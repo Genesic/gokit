@@ -16,10 +16,10 @@ import (
 	"github.com/Genesic/gokit/pgdb"
 )
 
-// openDB opens DB_* with pgdb when DB_DSN is set; a failure stops the site.
-// Without DB_DSN the /pg routes are not served.
+// openDB opens DB_* with pgdb when DB_DSN is set, even to ""; a failure
+// stops the site. Without DB_DSN the /pg routes are not served.
 func openDB(ctx context.Context, log *slog.Logger) *gorm.DB {
-	if os.Getenv("DB_DSN") == "" {
+	if _, ok := os.LookupEnv("DB_DSN"); !ok {
 		return nil
 	}
 	var cfg struct {

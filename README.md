@@ -144,7 +144,7 @@ PostgreSQL for gorm, opened with safe defaults.
 
 ```go
 type config struct {
-	DB pgdb.Config `envPrefix:"DB_"` // DB_DSN (required), DB_MAX_OPEN_CONNS 10, DB_MAX_IDLE_TIME 5m,
+	DB pgdb.Config `envPrefix:"DB_"` // DB_DSN (required, not empty), DB_MAX_OPEN_CONNS 10, DB_MAX_IDLE_TIME 5m,
 	                                  // DB_CONNECT_TIMEOUT 10s, DB_SLOW_THRESHOLD 200ms, DB_LOG_QUERIES, DB_SIMPLE_PROTOCOL
 }
 db, err := pgdb.Open(ctx, cfg.DB) // *gorm.DB

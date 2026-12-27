@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strings"
 	"syscall"
 	"time"
 
@@ -40,7 +41,7 @@ type Config struct {
 	// DSN is a PostgreSQL URL (postgres://user:password@host:5432/db) or
 	// key=value string. A password with characters other than letters,
 	// digits and - . _ ~ must be percent-encoded in a URL.
-	DSN string `env:"DSN,required"`
+	DSN string `env:"DSN,required,notEmpty"`
 	// MaxOpenConns is the pool size; that many idle connections are kept.
 	MaxOpenConns int `env:"MAX_OPEN_CONNS"`
 	// MaxIdleTime closes a connection idle for longer, before a firewall
@@ -73,6 +74,11 @@ type Config struct {
 // placeholders, not the values. Record-not-found is not logged: it is a
 // normal result. gorm does not wrap single writes in a transaction.
 func Open(ctx context.Context, cfg Config) (*gorm.DB, error) {
+	if strings.TrimSpace(cfg.DSN) == "" {
+		// pgx would connect with its defaults: PGHOST, a local server, the
+		// OS user.
+		return nil, errors.New("pgdb: DSN is empty")
+	}
 	pc, err := pgx.ParseConfig(cfg.DSN)
 	if err != nil {
 		// Not pgx's error: it masks only the password's first word and
