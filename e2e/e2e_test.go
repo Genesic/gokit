@@ -6,7 +6,6 @@ package e2e
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,13 +13,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Genesic/gokit/e2ekit"
 )
 
 var siteBin, minifyBin string
@@ -40,11 +39,10 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	siteBin, minifyBin = filepath.Join(dir, "site"), filepath.Join(dir, "minify")
-	build := exec.Command("go", "build", "-o", dir,
-		"-ldflags", "-X github.com/Genesic/deploy-tool/buildinfo.stamp=DEPLOY_COMMIT:"+stamp, "./site", "../cmd/minify")
-	build.Stdout, build.Stderr = os.Stdout, os.Stderr
-	if err := build.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "build:", err)
+	err = e2ekit.Build(dir, e2ekit.BuildOptions{LDFlags: "-X github.com/Genesic/deploy-tool/buildinfo.stamp=DEPLOY_COMMIT:" + stamp},
+		"./site", "../cmd/minify")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	code := m.Run()
@@ -57,72 +55,40 @@ type record map[string]any
 
 func (r record) str(k string) string { s, _ := r[k].(string); return s }
 
-// stream collects the records of one output of the site.
-type stream struct {
-	mu   sync.Mutex
-	recs []record
-	more chan struct{} // closed and replaced on each new record
+func parse(line string) record {
+	var rec record
+	if err := json.Unmarshal([]byte(line), &rec); err != nil {
+		rec = record{"raw": line}
+	}
+	return rec
 }
 
-func newStream(r io.Reader) *stream {
-	s := &stream{more: make(chan struct{})}
-	go func() {
-		sc := bufio.NewScanner(r)
-		// after a line too long for the scanner (an access log of a long
-		// path), keep reading so the site never blocks on a full pipe
-		defer io.Copy(io.Discard, r)
-		for sc.Scan() {
-			var rec record
-			if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
-				rec = record{"raw": sc.Text()}
-			}
-			s.mu.Lock()
-			s.recs = append(s.recs, rec)
-			close(s.more)
-			s.more = make(chan struct{})
-			s.mu.Unlock()
-		}
-	}()
-	return s
-}
+// stream is one output of the site, as log records.
+type stream struct{ lines *e2ekit.Lines }
 
-func (s *stream) all() []record {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]record(nil), s.recs...)
+func (s stream) all() []record {
+	var recs []record
+	for _, l := range s.lines.All() {
+		recs = append(recs, parse(l))
+	}
+	return recs
 }
 
 // wait returns the first record with msg, waiting up to 5s.
-func (s *stream) wait(t *testing.T, msg string) record {
+func (s stream) wait(t *testing.T, msg string) record {
 	t.Helper()
 	return s.waitFor(t, msg, func(r record) bool { return r.str("msg") == msg })
 }
 
 // waitFor returns the first record match accepts, waiting up to 5s; what
 // describes it in the failure.
-func (s *stream) waitFor(t *testing.T, what string, match func(record) bool) record {
+func (s stream) waitFor(t *testing.T, what string, match func(record) bool) record {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
-	for {
-		s.mu.Lock()
-		for _, r := range s.recs {
-			if match(r) {
-				s.mu.Unlock()
-				return r
-			}
-		}
-		more := s.more
-		s.mu.Unlock()
-		select {
-		case <-more:
-		case <-deadline:
-			t.Fatalf("no record %q; got %v", what, s.all())
-		}
-	}
+	return parse(s.lines.Wait(t, what, 5*time.Second, func(l string) bool { return match(parse(l)) }))
 }
 
 // index is the position of the first record with msg, or -1.
-func (s *stream) index(msg string) int {
+func (s stream) index(msg string) int {
 	for i, r := range s.all() {
 		if r.str("msg") == msg {
 			return i
@@ -132,9 +98,8 @@ func (s *stream) index(msg string) int {
 }
 
 type site struct {
-	cmd         *exec.Cmd
-	out, errOut *stream
-	exited      chan struct{}
+	proc        *e2ekit.Proc
+	out, errOut stream
 	addr        string
 }
 
@@ -146,31 +111,14 @@ func start(t *testing.T, noWait bool, env ...string) *site {
 }
 
 // startIn is start with the site's working directory set to dir.
+func newSite(p *e2ekit.Proc) *site {
+	return &site{proc: p, out: stream{p.Stdout}, errOut: stream{p.Stderr}}
+}
+
 func startIn(t *testing.T, dir string, noWait bool, env ...string) *site {
 	t.Helper()
-	cmd := exec.Command(siteBin)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &site{cmd: cmd, out: newStream(stdout), errOut: newStream(stderr), exited: make(chan struct{})}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		cmd.Wait() // after the streams hit EOF
-		close(s.exited)
-	}()
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-		<-s.exited
-	})
+	p := e2ekit.Start(t, e2ekit.Cmd{Path: siteBin, Dir: dir, Env: append(e2ekit.BaseEnv(), env...)})
+	s := newSite(p)
 	if !noWait {
 		s.addr = s.out.wait(t, "http server listening").str("addr")
 	}
@@ -227,21 +175,13 @@ func send(t *testing.T, req *http.Request) (*http.Response, string) {
 
 func (s *site) signal(t *testing.T, sig syscall.Signal) {
 	t.Helper()
-	if err := s.cmd.Process.Signal(sig); err != nil {
-		t.Fatal(err)
-	}
+	s.proc.Signal(t, sig)
 }
 
 // exit waits for the process to end and returns its state.
 func (s *site) exit(t *testing.T, within time.Duration) *os.ProcessState {
 	t.Helper()
-	select {
-	case <-s.exited:
-		return s.cmd.ProcessState
-	case <-time.After(within):
-		t.Fatalf("site still running after %s; stdout %v stderr %v", within, s.out.all(), s.errOut.all())
-		return nil
-	}
+	return s.proc.Wait(t, within)
 }
 
 func TestLogging(t *testing.T) {
@@ -275,10 +215,10 @@ func TestLogging(t *testing.T) {
 // At warn level info records are not written (not even "http server
 // listening", so the test picks the port).
 func TestLogLevelWarn(t *testing.T) {
-	addr := freeAddr(t)
-	s := start(t, true, "LOG_LEVEL=warn", "ADDR="+addr)
+	addr := "127.0.0.1:" + e2ekit.FreePort(t)
+	p := e2ekit.Start(t, e2ekit.Cmd{Path: siteBin, Env: append(e2ekit.BaseEnv(), "LOG_LEVEL=warn", "ADDR="+addr), Ready: "http://" + addr + "/version"})
+	s := newSite(p)
 	s.addr = addr
-	waitListening(t, addr)
 	s.get(t, "/log")
 	s.errOut.wait(t, "oops")
 	if i := s.out.index("hello"); i != -1 {
@@ -403,29 +343,6 @@ func TestSecondSignalKills(t *testing.T) {
 	if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGTERM {
 		t.Fatalf("process state = %v, want killed by SIGTERM", st)
 	}
-}
-
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
-}
-
-func waitListening(t *testing.T, addr string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if c, err := net.Dial("tcp", addr); err == nil {
-			c.Close()
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal(errors.New("site did not listen on " + addr))
 }
 
 // The site is built with deploy-tool's stamp, and buildinfo reads it.

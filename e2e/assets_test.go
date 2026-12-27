@@ -2,13 +2,14 @@ package e2e
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dop251/goja"
+
+	"github.com/Genesic/gokit/e2ekit"
 )
 
 // runJS runs src with an empty window object and returns window.result as JSON.
@@ -105,9 +106,8 @@ func TestAssetsSyntaxErrorAtStartup(t *testing.T) {
 // cmd/minify writes the same files the site serves.
 func TestMinifyCommand(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "dist", "assets")
-	cmd := exec.Command(minifyBin, "-o", out, "site/static")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, b)
+	if r := minify(t, "-o", out, "site/static"); r.Code != 0 {
+		t.Fatalf("%+v", r)
 	}
 	s := start(t, false)
 	for _, name := range []string{"js/app.js", "js/vendor.min.js", "css/site.css", "img/logo.svg"} {
@@ -116,8 +116,8 @@ func TestMinifyCommand(t *testing.T) {
 		}
 	}
 	// The output directory must not exist yet.
-	if b, err := exec.Command(minifyBin, "-o", out, "site/static").CombinedOutput(); err == nil || !strings.Contains(string(b), "already exists") {
-		t.Errorf("existing output: %v %s", err, b)
+	if r := minify(t, "-o", out, "site/static"); r.Code == 0 || !strings.Contains(r.Stderr, "already exists") {
+		t.Errorf("existing output: %+v", r)
 	}
 }
 
@@ -126,9 +126,8 @@ func TestMinifyCommand(t *testing.T) {
 func TestMinifyCommandSyntaxError(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "out")
-	b, err := exec.Command(minifyBin, "-o", out, "site/badassets").CombinedOutput()
-	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 || !strings.Contains(string(b), "bad.js") {
-		t.Fatalf("err %v, output %s", err, b)
+	if r := minify(t, "-o", out, "site/badassets"); r.Code != 1 || !strings.Contains(r.Stderr, "bad.js") {
+		t.Fatalf("%+v", r)
 	}
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 0 {
@@ -141,8 +140,8 @@ func TestMinifyCommandSyntaxError(t *testing.T) {
 func TestMinifyCommandPaths(t *testing.T) {
 	dir := t.TempDir()
 	out := filepath.Join(dir, "out") + "/"
-	if b, err := exec.Command(minifyBin, "-o", out, "site/static").CombinedOutput(); err != nil {
-		t.Fatalf("trailing slash: %v %s", err, b)
+	if r := minify(t, "-o", out, "site/static"); r.Code != 0 {
+		t.Fatalf("trailing slash: %+v", r)
 	}
 	if got := readFile(t, filepath.Join(dir, "out", "css", "site.css")); got != "body{margin:0;color:red}.nav a{padding:0 10px}" {
 		t.Errorf("site.css = %q", got)
@@ -153,9 +152,8 @@ func TestMinifyCommandPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, o := range []string{filepath.Join(src, "dist"), src} {
-		b, err := exec.Command(minifyBin, "-o", o, src).CombinedOutput()
-		if err == nil || !strings.Contains(string(b), "is inside") {
-			t.Errorf("-o %s: %v %s", o, err, b)
+		if r := minify(t, "-o", o, src); r.Code == 0 || !strings.Contains(r.Stderr, "is inside") {
+			t.Errorf("-o %s: %+v", o, r)
 		}
 	}
 	entries, _ := os.ReadDir(src)
@@ -164,4 +162,10 @@ func TestMinifyCommandPaths(t *testing.T) {
 			t.Errorf("left behind: %s", e.Name())
 		}
 	}
+}
+
+// minify runs cmd/minify with args.
+func minify(t *testing.T, args ...string) e2ekit.Result {
+	t.Helper()
+	return e2ekit.Run(t, e2ekit.Cmd{Path: minifyBin, Args: args})
 }

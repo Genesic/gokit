@@ -257,6 +257,48 @@ nothing is left on failure; symlinks are not supported):
 go run github.com/Genesic/gokit/cmd/minify -o dist/assets assets
 ```
 
+## e2ekit
+
+For a site's e2e tests: build its real programs for this machine (GOOS and GOARCH of a deploy build are ignored), start
+one on a free port and wait until it answers, or run a command once. Programs get only PATH, HOME and TMPDIR unless
+given an environment, so this machine's secrets stay out; `UnitEnv` adds a systemd unit's `Environment=` settings.
+Programs are killed when the test ends, and a failed test shows the end of their output. What a program starts and
+leaves running is not killed (its hold on the output is cut off after a second, so nothing hangs). Only the standard
+library.
+
+```go
+bin := t.TempDir()
+err := e2ekit.Build(bin, e2ekit.BuildOptions{Dir: ".."}, "./cmd/web", "./cmd/db-migrate") // in TestMain too
+r := e2ekit.Run(t, e2ekit.Cmd{Path: bin + "/db-migrate", Env: append(e2ekit.BaseEnv(), "db_dsn="+dsn)}) // r.Code, r.Stdout
+port := e2ekit.FreePort(t)
+web := e2ekit.Start(t, e2ekit.Cmd{
+	Path:  bin + "/web",
+	Env:   append(append(e2ekit.BaseEnv(), e2ekit.UnitEnv(t, "../systemd/web.service")...), "port="+port),
+	Ready: "http://127.0.0.1:" + port + "/ping",
+})
+web.Stdout.Wait(t, "listening", 5*time.Second, func(l string) bool { return strings.Contains(l, "listening") })
+// in TestMain, with no test yet: p, err := e2ekit.StartProc(cmd); defer p.Close(); on failure print p.Tail(60)
+```
+
+Run e2e tests with `-count=1`: go test cannot see that a program it did not build has changed.
+
+## testkit
+
+A module of its own (`go get github.com/Genesic/gokit/testkit`), so its Docker dependencies stay out of gokit:
+throwaway PostgreSQL and Valkey with testcontainers, in the images production runs, and checks of Atlas migrations.
+Needs Docker; the migration checks need Atlas (`E2E_ATLAS` or on PATH) and fail without it. Run with `-count=1`:
+go test cannot see the files Atlas reads.
+
+```go
+pg := testkit.NewPostgres(t, testkit.ComposeImage(t, "../infra/docker-compose.yaml", "postgres")) // pg.DSN; StartPostgres in TestMain
+dsn := pg.NewDB(t, "case1")                                                                      // an empty database, dropped after the test
+kv := testkit.NewValkey(t, "valkey/valkey:9.2.2")                                                // kv.Addr
+
+m := testkit.Migrations{Root: "..", Env: "whocall"} // atlas.hcl in .., env "whocall" with url = var.url and its migration dir
+m.Apply(t, dsn)                                     // as a deploy does; returns how many were applied
+m.Check(t, pg, modelsSQL)                           // atlas.sum, replay, apply with Env, and the models' DDL (a gorm loader's output) matches
+```
+
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
