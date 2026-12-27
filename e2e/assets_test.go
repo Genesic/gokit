@@ -98,7 +98,7 @@ func TestAssetsSyntaxErrorAtStartup(t *testing.T) {
 	if st := s.exit(t, 5*time.Second); st.ExitCode() != 1 {
 		t.Fatalf("exit code = %d, want 1", st.ExitCode())
 	}
-	if f := s.errOut.wait(t, "assets"); f.str("level") != "FATAL" || !strings.Contains(f.str("err"), "bad.js") {
+	if f := s.errOut.wait(t, "assets"); f.Str("level") != "FATAL" || !strings.Contains(f.Str("err"), "bad.js") {
 		t.Errorf("fatal record = %v", f)
 	}
 }

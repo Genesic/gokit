@@ -20,6 +20,7 @@ package e2ekit
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -39,8 +40,11 @@ import (
 // BuildOptions are the go build settings.
 type BuildOptions struct {
 	Dir     string // where go build runs, the module's directory or below; "" is the current directory
-	LDFlags string // -ldflags, e.g. a build stamp
+	LDFlags string // -ldflags
 	Tags    string // -tags
+	// Commit is stamped as deploy-tool stamps a deployed build (the full 40
+	// characters), for buildinfo.Commit and Version.
+	Commit string
 }
 
 // Build compiles pkgs with go build into out (a directory), for this machine:
@@ -55,8 +59,12 @@ func Build(out string, o BuildOptions, pkgs ...string) error {
 		return err
 	}
 	args := []string{"build", "-o", out + string(filepath.Separator)}
-	if o.LDFlags != "" {
-		args = append(args, "-ldflags", o.LDFlags)
+	ldflags := o.LDFlags
+	if o.Commit != "" {
+		ldflags = strings.TrimSpace(ldflags + " -X github.com/Genesic/deploy-tool/buildinfo.stamp=DEPLOY_COMMIT:" + o.Commit)
+	}
+	if ldflags != "" {
+		args = append(args, "-ldflags", ldflags)
 	}
 	if o.Tags != "" {
 		args = append(args, "-tags", o.Tags)
@@ -415,4 +423,43 @@ func (l *Lines) tail(n int) string {
 func tail(s string, n int) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")
+}
+
+// Record is one JSON log line, as logging writes them; a line that is not
+// JSON is a Record with only "raw", the line.
+type Record map[string]any
+
+// Str is the string at key, or "" if there is none.
+func (r Record) Str(key string) string {
+	s, _ := r[key].(string)
+	return s
+}
+
+func parseRecord(line string) Record {
+	var r Record
+	if err := json.Unmarshal([]byte(line), &r); err != nil || r == nil {
+		r = Record{"raw": line}
+	}
+	return r
+}
+
+// Records are the lines so far as Records.
+func (l *Lines) Records() []Record {
+	var rs []Record
+	for _, line := range l.All() {
+		rs = append(rs, parseRecord(line))
+	}
+	return rs
+}
+
+// WaitRecord is Wait for the first Record match accepts.
+func (l *Lines) WaitRecord(t testing.TB, what string, within time.Duration, match func(Record) bool) Record {
+	t.Helper()
+	return parseRecord(l.Wait(t, what, within, func(s string) bool { return match(parseRecord(s)) }))
+}
+
+// WaitMsg is WaitRecord for the first Record whose msg is msg.
+func (l *Lines) WaitMsg(t testing.TB, msg string, within time.Duration) Record {
+	t.Helper()
+	return l.WaitRecord(t, msg, within, func(r Record) bool { return r.Str("msg") == msg })
 }

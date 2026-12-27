@@ -76,7 +76,7 @@ func TestSecretInvalid(t *testing.T) {
 func TestSecretBadKey(t *testing.T) {
 	for _, key := range []string{"not-hex-key-material", "5ca1ab1e5ca1ab1e"} { // the second is 8 bytes
 		s, _ := startFails(t, "", "secret", "SEAL_KEY="+key)
-		for _, r := range append(s.errOut.all(), s.out.all()...) {
+		for _, r := range append(s.errOut.Records(), s.out.Records()...) {
 			for _, v := range r {
 				if str, ok := v.(string); ok && strings.Contains(str, key) {
 					t.Errorf("log shows the key: %v", r)

@@ -153,3 +153,22 @@ func TestMask(t *testing.T) {
 		t.Fatal(Mask("abcdefghijklmno"), Mask("abcdefghijklmnop"))
 	}
 }
+
+// Init's logger is slog.Default, at info until SetLevel; a bad name keeps the
+// level.
+func TestInitSetLevel(t *testing.T) {
+	defer slog.SetDefault(slog.Default())
+	defer SetLevel("info")
+	log := Init()
+	ctx := context.Background()
+	if slog.Default() != log || !log.Enabled(ctx, slog.LevelInfo) || log.Enabled(ctx, slog.LevelDebug) {
+		t.Fatal("not the default at info")
+	}
+	derived := Named(log, "x")
+	if err := SetLevel("warn"); err != nil || derived.Enabled(ctx, slog.LevelInfo) || !derived.Enabled(ctx, slog.LevelWarn) {
+		t.Errorf("after SetLevel(warn): %v", err)
+	}
+	if err := SetLevel("loud"); err == nil || !log.Enabled(ctx, slog.LevelWarn) || log.Enabled(ctx, slog.LevelInfo) {
+		t.Errorf("after SetLevel(loud): %v", err)
+	}
+}

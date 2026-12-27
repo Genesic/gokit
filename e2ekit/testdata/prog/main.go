@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	deploybuild "github.com/Genesic/deploy-tool/buildinfo"
 )
 
 var stamp = "none" // set with -ldflags
@@ -35,8 +37,13 @@ func main() {
 		env := os.Environ()
 		sort.Strings(env)
 		fmt.Println(strings.Join(env, "\n"))
+	case "json": // log records, a non-JSON line among them
+		fmt.Println(`{"level":"INFO","msg":"start","n":1}`)
+		fmt.Println("plain text")
+		fmt.Println(`null`)
+		fmt.Println(`{"level":"ERROR","msg":"oops","err":"boom"}`)
 	case "build":
-		fmt.Printf("stamp=%s tagged=%v os=%s\n", stamp, tagged, runtime.GOOS)
+		fmt.Printf("stamp=%s commit=%s tagged=%v os=%s\n", stamp, deploybuild.Commit(), tagged, runtime.GOOS)
 	case "exit": // EXIT_CODE, after a line on each output
 		fmt.Println("out line")
 		fmt.Fprintln(os.Stderr, "err line")

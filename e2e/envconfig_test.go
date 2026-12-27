@@ -63,7 +63,7 @@ func TestEnvPath(t *testing.T) {
 func configFails(t *testing.T, dir string, env ...string) string {
 	t.Helper()
 	_, f := startFails(t, dir, "config", env...)
-	return f.str("err")
+	return f.Str("err")
 }
 
 // startFails runs the site, expecting it to exit 1 at startup after a FATAL
@@ -75,7 +75,7 @@ func startFails(t *testing.T, dir, msg string, env ...string) (*site, record) {
 		t.Fatalf("exit code = %d, want 1", st.ExitCode())
 	}
 	f := s.errOut.wait(t, msg)
-	if f.str("level") != "FATAL" {
+	if f.Str("level") != "FATAL" {
 		t.Errorf("record = %v", f)
 	}
 	return s, f

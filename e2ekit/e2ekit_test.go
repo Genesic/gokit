@@ -34,7 +34,7 @@ func TestMain(m *testing.M) {
 	goenv := filepath.Join(dir, "goenv") // as after go env -w GOOS=... GOARCH=...
 	os.WriteFile(goenv, []byte("GOOS="+other+"\nGOARCH=s390x\n"), 0o644)
 	os.Setenv("GOENV", goenv)
-	err = e2ekit.Build(dir, e2ekit.BuildOptions{LDFlags: "-X main.stamp=s123", Tags: "e2ekit"}, "./testdata/prog")
+	err = e2ekit.Build(dir, e2ekit.BuildOptions{LDFlags: "-X main.stamp=s123", Tags: "e2ekit", Commit: commit}, "./testdata/prog")
 	os.Unsetenv("GOOS")
 	os.Unsetenv("GOENV")
 	if err != nil {
@@ -125,11 +125,14 @@ func ping(port string) int {
 	return resp.StatusCode
 }
 
+// commit is the deploy-tool stamp TestMain builds prog with.
+const commit = "0123456789abcdef0123456789abcdef01234567"
+
 // Build builds for this machine with the flags given, whatever GOOS and the
-// go env file say (TestMain set them).
+// go env file say (TestMain set them), and stamps Commit beside -ldflags.
 func TestBuild(t *testing.T) {
 	r := e2ekit.Run(t, e2ekit.Cmd{Path: prog, Env: []string{"PROG=build"}})
-	if want := "stamp=s123 tagged=true os=" + runtime.GOOS + "\n"; r.Code != 0 || r.Stdout != want {
+	if want := "stamp=s123 commit=" + commit + " tagged=true os=" + runtime.GOOS + "\n"; r.Code != 0 || r.Stdout != want {
 		t.Errorf("%+v, want %q", r, want)
 	}
 }
@@ -358,5 +361,25 @@ func TestBaseEnvEmpty(t *testing.T) {
 	t.Setenv("E2EKIT_SECRET", "s")
 	if r := e2ekit.Run(t, e2ekit.Cmd{Path: prog, Env: e2ekit.BaseEnv()}); r.Code != 2 || strings.Contains(r.Stdout, "E2EKIT_SECRET") {
 		t.Errorf("the program got this environment: %+v", r)
+	}
+}
+
+// Lines reads JSON log lines as Records; other lines keep their text in raw.
+func TestRecords(t *testing.T) {
+	p := e2ekit.Start(t, e2ekit.Cmd{Path: prog, Env: []string{"PROG=json"}})
+	if r := p.Stdout.WaitMsg(t, "oops", 5*time.Second); r.Str("err") != "boom" || r.Str("level") != "ERROR" {
+		t.Errorf("oops: %v", r)
+	}
+	r := p.Stdout.WaitRecord(t, "n is 1", 5*time.Second, func(r e2ekit.Record) bool { return r["n"] == 1.0 })
+	if r.Str("msg") != "start" || r.Str("n") != "" || r.Str("nosuch") != "" {
+		t.Errorf("start: %v", r)
+	}
+	rs := p.Stdout.Records()
+	if len(rs) != 4 || rs[1].Str("raw") != "plain text" || rs[2].Str("raw") != "null" || rs[0].Str("raw") != "" {
+		t.Errorf("records %v", rs)
+	}
+	f := run(t, func(f *fakeT) { p.Stdout.WaitMsg(f, "nosuch", 5*time.Second) })
+	if !strings.Contains(f.msg(), `no line "nosuch" before the output ended`) {
+		t.Errorf("msgs %q", f.msgs)
 	}
 }

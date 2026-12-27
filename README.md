@@ -114,11 +114,13 @@ casual eyes; it is not encryption.
 JSON `log/slog` logger for journald: below error to stdout, error and above to stderr.
 
 ```go
-log, err := logging.New(cfg.LogLevel) // debug | info | warn | error | fatal
-if err != nil {
-	logging.Fatal(slog.Default(), "log level", "err", err)
+log := logging.Init() // first: JSON at info, and slog.Default (FromContext falls back to it)
+if err := envconfig.Load(&cfg, ".env", ".env_local"); err != nil {
+	logging.Fatal(log, "config", "err", err) // a JSON record on stderr too
 }
-slog.SetDefault(log) // FromContext falls back to slog.Default()
+if err := logging.SetLevel(cfg.LogLevel); err != nil { // debug | info | warn | error | fatal
+	logging.Fatal(log, "log level", "err", err)
+}
 ctx := logging.WithContext(context.Background(), log)
 
 l := logging.Named(logging.FromContext(ctx), "user") // "logger":"user"
@@ -268,7 +270,7 @@ library.
 
 ```go
 bin := t.TempDir()
-err := e2ekit.Build(bin, e2ekit.BuildOptions{Dir: ".."}, "./cmd/web", "./cmd/db-migrate") // in TestMain too
+err := e2ekit.Build(bin, e2ekit.BuildOptions{Dir: "..", Commit: sha}, "./cmd/web", "./cmd/db-migrate") // in TestMain too; Commit: stamped as deploy-tool does
 r := e2ekit.Run(t, e2ekit.Cmd{Path: bin + "/db-migrate", Env: append(e2ekit.BaseEnv(), "db_dsn="+dsn)}) // r.Code, r.Stdout
 port := e2ekit.FreePort(t)
 web := e2ekit.Start(t, e2ekit.Cmd{
@@ -277,6 +279,7 @@ web := e2ekit.Start(t, e2ekit.Cmd{
 	Ready: "http://127.0.0.1:" + port + "/ping",
 })
 web.Stdout.Wait(t, "listening", 5*time.Second, func(l string) bool { return strings.Contains(l, "listening") })
+rec := web.Stderr.WaitMsg(t, "oops", 5*time.Second) // JSON log records: rec.Str("err"); WaitRecord(t, what, within, match), Records()
 // in TestMain, with no test yet: p, err := e2ekit.StartProc(cmd); defer p.Close(); on failure print p.Tail(60)
 ```
 

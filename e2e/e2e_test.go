@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	siteBin, minifyBin = filepath.Join(dir, "site"), filepath.Join(dir, "minify")
-	err = e2ekit.Build(dir, e2ekit.BuildOptions{LDFlags: "-X github.com/Genesic/deploy-tool/buildinfo.stamp=DEPLOY_COMMIT:" + stamp},
+	err = e2ekit.Build(dir, e2ekit.BuildOptions{Commit: stamp},
 		"./site", "../cmd/minify")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -50,47 +50,22 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// record is one log line; raw holds a line that is not JSON.
-type record map[string]any
+type record = e2ekit.Record
 
-func (r record) str(k string) string { s, _ := r[k].(string); return s }
-
-func parse(line string) record {
-	var rec record
-	if err := json.Unmarshal([]byte(line), &rec); err != nil {
-		rec = record{"raw": line}
-	}
-	return rec
-}
-
-// stream is one output of the site, as log records.
-type stream struct{ lines *e2ekit.Lines }
-
-func (s stream) all() []record {
-	var recs []record
-	for _, l := range s.lines.All() {
-		recs = append(recs, parse(l))
-	}
-	return recs
-}
+// stream is one output of the site, as log records: Records, WaitRecord,
+// and the helpers below.
+type stream struct{ *e2ekit.Lines }
 
 // wait returns the first record with msg, waiting up to 5s.
 func (s stream) wait(t *testing.T, msg string) record {
 	t.Helper()
-	return s.waitFor(t, msg, func(r record) bool { return r.str("msg") == msg })
-}
-
-// waitFor returns the first record match accepts, waiting up to 5s; what
-// describes it in the failure.
-func (s stream) waitFor(t *testing.T, what string, match func(record) bool) record {
-	t.Helper()
-	return parse(s.lines.Wait(t, what, 5*time.Second, func(l string) bool { return match(parse(l)) }))
+	return s.WaitMsg(t, msg, 5*time.Second)
 }
 
 // index is the position of the first record with msg, or -1.
 func (s stream) index(msg string) int {
-	for i, r := range s.all() {
-		if r.str("msg") == msg {
+	for i, r := range s.Records() {
+		if r.Str("msg") == msg {
 			return i
 		}
 	}
@@ -120,7 +95,7 @@ func startIn(t *testing.T, dir string, noWait bool, env ...string) *site {
 	p := e2ekit.Start(t, e2ekit.Cmd{Path: siteBin, Dir: dir, Env: append(e2ekit.BaseEnv(), env...)})
 	s := newSite(p)
 	if !noWait {
-		s.addr = s.out.wait(t, "http server listening").str("addr")
+		s.addr = s.out.wait(t, "http server listening").Str("addr")
 	}
 	return s
 }
@@ -189,23 +164,23 @@ func TestLogging(t *testing.T) {
 	s.get(t, "/log")
 
 	info := s.out.wait(t, "hello")
-	if info.str("level") != "INFO" || info.str("logger") != "site.handler" || info.str("path") != "/log" {
+	if info.Str("level") != "INFO" || info.Str("logger") != "site.handler" || info.Str("path") != "/log" {
 		t.Errorf("info record = %v", info)
 	}
-	if src := info.str("source"); !strings.HasPrefix(src, "site/main.go:") {
+	if src := info.Str("source"); !strings.HasPrefix(src, "site/main.go:") {
 		t.Errorf("source = %q, want site/main.go:<line>", src)
 	}
-	if info.str("time") == "" {
+	if info.Str("time") == "" {
 		t.Errorf("no time: %v", info)
 	}
 	e := s.errOut.wait(t, "oops")
-	if e.str("level") != "ERROR" || e.str("logger") != "site.handler" || e.str("err") != "boom" {
+	if e.Str("level") != "ERROR" || e.Str("logger") != "site.handler" || e.Str("err") != "boom" {
 		t.Errorf("error record = %v", e)
 	}
 	if s.out.index("oops") != -1 {
 		t.Error("error record also went to stdout")
 	}
-	for _, r := range append(s.out.all(), s.errOut.all()...) {
+	for _, r := range append(s.out.Records(), s.errOut.Records()...) {
 		if r["raw"] != nil {
 			t.Errorf("line is not JSON: %q", r["raw"])
 		}
@@ -222,15 +197,21 @@ func TestLogLevelWarn(t *testing.T) {
 	s.get(t, "/log")
 	s.errOut.wait(t, "oops")
 	if i := s.out.index("hello"); i != -1 {
-		t.Errorf("info record written at warn level: %v", s.out.all())
+		t.Errorf("info record written at warn level: %v", s.out.Records())
 	}
 }
 
+// A bad level is a JSON FATAL record on stderr, like any startup error.
 func TestBadLogLevel(t *testing.T) {
-	s := start(t, true, "LOG_LEVEL=loud")
-	st := s.exit(t, 5*time.Second)
-	if st.ExitCode() != 1 {
-		t.Fatalf("exit code = %d, want 1", st.ExitCode())
+	if _, f := startFails(t, "", "log level", "LOG_LEVEL=loud"); !strings.Contains(f.Str("err"), `"loud"`) {
+		t.Errorf("record = %v", f)
+	}
+}
+
+// A configuration error is a JSON FATAL record whatever level it names.
+func TestBadConfigBadLogLevel(t *testing.T) {
+	if err := configFails(t, "", "LOG_LEVEL=loud", "WORKER_FAIL_MS=x"); !strings.Contains(err, "WorkerFailMS") {
+		t.Errorf("err = %q", err)
 	}
 }
 
@@ -255,7 +236,7 @@ func TestClientIPUntrustedPeer(t *testing.T) {
 		t.Errorf("got %q, want the peer 127.0.0.1", got)
 	}
 	// The access log uses the same resolver as the handler.
-	if ip := s.out.wait(t, "access").str("ip"); ip != "127.0.0.1" {
+	if ip := s.out.wait(t, "access").Str("ip"); ip != "127.0.0.1" {
 		t.Errorf("access log ip = %q, want 127.0.0.1", ip)
 	}
 }
@@ -283,15 +264,15 @@ func TestGracefulShutdown(t *testing.T) {
 	}
 	st := s.exit(t, 5*time.Second)
 	if st.ExitCode() != 0 {
-		t.Fatalf("exit code = %d, want 0; stderr %v", st.ExitCode(), s.errOut.all())
+		t.Fatalf("exit code = %d, want 0; stderr %v", st.ExitCode(), s.errOut.Records())
 	}
 	stopping := s.out.wait(t, "app stopping")
-	if !strings.Contains(stopping.str("reason"), "terminated") {
-		t.Errorf("stop reason = %q", stopping.str("reason"))
+	if !strings.Contains(stopping.Str("reason"), "terminated") {
+		t.Errorf("stop reason = %q", stopping.Str("reason"))
 	}
 	server, worker := s.out.index("http server shutting down"), s.out.index("worker closing")
 	if server == -1 || worker == -1 || server > worker {
-		t.Errorf("server must stop before the worker: %v", s.out.all())
+		t.Errorf("server must stop before the worker: %v", s.out.Records())
 	}
 	s.out.wait(t, "app stopped")
 }
@@ -308,7 +289,7 @@ func TestListenError(t *testing.T) {
 		t.Fatalf("exit code = %d, want 1", st.ExitCode())
 	}
 	fatal := s.errOut.wait(t, "app failed")
-	if fatal.str("level") != "FATAL" || !strings.Contains(fatal.str("err"), "address already in use") {
+	if fatal.Str("level") != "FATAL" || !strings.Contains(fatal.Str("err"), "address already in use") {
 		t.Errorf("fatal record = %v", fatal)
 	}
 	if s.out.index("worker closing") == -1 {
@@ -325,7 +306,7 @@ func TestWorkerFailureStopsProgram(t *testing.T) {
 		t.Fatalf("exit code = %d, want 1", st.ExitCode())
 	}
 	fatal := s.errOut.wait(t, "app failed")
-	if !strings.Contains(fatal.str("err"), "part 1 stopped by itself: worker failed") {
+	if !strings.Contains(fatal.Str("err"), "part 1 stopped by itself: worker failed") {
 		t.Errorf("fatal record = %v", fatal)
 	}
 	s.out.wait(t, "http server shutting down")
@@ -352,7 +333,7 @@ func TestBuildinfo(t *testing.T) {
 		t.Errorf("/version = %q", got)
 	}
 	b := s.out.wait(t, "build")
-	if b.str("commit") != stamp || b.str("version") != stamp[:12] {
+	if b.Str("commit") != stamp || b.Str("version") != stamp[:12] {
 		t.Errorf("build record = %v", b)
 	}
 }
@@ -365,10 +346,10 @@ func TestRequestIDAndAccessLog(t *testing.T) {
 	if id == "" {
 		t.Fatal("no X-Request-Id in the response")
 	}
-	if got := s.out.wait(t, "hello").str("request_id"); got != id {
+	if got := s.out.wait(t, "hello").Str("request_id"); got != id {
 		t.Errorf("handler record request_id = %q, want %q", got, id)
 	}
-	if got := s.errOut.wait(t, "oops").str("request_id"); got != id {
+	if got := s.errOut.wait(t, "oops").Str("request_id"); got != id {
 		t.Errorf("error record request_id = %q, want %q", got, id)
 	}
 	a := s.out.wait(t, "access")
@@ -396,10 +377,10 @@ func TestPanicRecovered(t *testing.T) {
 	}
 	id := resp.Header.Get("X-Request-Id")
 	p := s.errOut.wait(t, "panic")
-	if p.str("panic") != "boom" || p.str("request_id") != id || !strings.Contains(p.str("stack"), "site/main.go") {
+	if p.Str("panic") != "boom" || p.Str("request_id") != id || !strings.Contains(p.Str("stack"), "site/main.go") {
 		t.Errorf("panic record = %v", p)
 	}
-	if a := s.errOut.wait(t, "access"); a["status"] != float64(500) || a.str("level") != "ERROR" {
+	if a := s.errOut.wait(t, "access"); a["status"] != float64(500) || a.Str("level") != "ERROR" {
 		t.Errorf("access record for the panic = %v", a)
 	}
 	if got := s.get(t, "/ip", "X-Real-IP", "198.51.100.1"); got != "198.51.100.1" {
@@ -423,10 +404,10 @@ func TestPanicAfterResponseStarted(t *testing.T) {
 	if strings.Contains(string(body), "Internal Server Error") {
 		t.Errorf("a second response was appended: %q", body)
 	}
-	if p := s.errOut.wait(t, "panic"); p.str("panic") != "late" {
+	if p := s.errOut.wait(t, "panic"); p.Str("panic") != "late" {
 		t.Errorf("panic record = %v", p)
 	}
-	if a := s.errOut.wait(t, "access"); a["aborted"] != true || a.str("level") != "ERROR" {
+	if a := s.errOut.wait(t, "access"); a["aborted"] != true || a.Str("level") != "ERROR" {
 		t.Errorf("access record = %v, want ERROR aborted", a)
 	}
 	if got := s.get(t, "/ip", "X-Real-IP", "198.51.100.1"); got != "198.51.100.1" {
@@ -470,10 +451,10 @@ func TestStreamingThroughMiddleware(t *testing.T) {
 func TestAccessLogOmitsQuery(t *testing.T) {
 	s := start(t, false)
 	s.get(t, "/log?token=secret123")
-	if a := s.out.wait(t, "access"); a.str("path") != "/log" {
-		t.Errorf("access path = %q, want /log", a.str("path"))
+	if a := s.out.wait(t, "access"); a.Str("path") != "/log" {
+		t.Errorf("access path = %q, want /log", a.Str("path"))
 	}
-	for _, r := range append(s.out.all(), s.errOut.all()...) {
+	for _, r := range append(s.out.Records(), s.errOut.Records()...) {
 		b, _ := json.Marshal(r)
 		if strings.Contains(string(b), "secret123") {
 			t.Errorf("query value logged: %s", b)
@@ -545,8 +526,8 @@ func TestViewRenderError(t *testing.T) {
 			t.Errorf("%s: Cache-Control %q, Set-Cookie %q", path, cc, resp.Header.Get("Set-Cookie"))
 		}
 		id := resp.Header.Get("X-Request-Id")
-		s.errOut.waitFor(t, "render failed "+id, func(r record) bool {
-			return r.str("msg") == "render failed" && r.str("request_id") == id
+		s.errOut.WaitRecord(t, "render failed "+id, 5*time.Second, func(r record) bool {
+			return r.Str("msg") == "render failed" && r.Str("request_id") == id
 		})
 	}
 }
@@ -560,8 +541,8 @@ func TestViewUnknownPageNotFound(t *testing.T) {
 		t.Errorf("status = %d, want 404", resp.StatusCode)
 	}
 	s.out.wait(t, "access") // the request is over
-	for _, r := range s.errOut.all() {
-		if r.str("msg") == "render failed" {
+	for _, r := range s.errOut.Records() {
+		if r.Str("msg") == "render failed" {
 			t.Errorf("unknown page logged an error: %v", r)
 		}
 	}
@@ -586,7 +567,7 @@ func TestViewSyntaxErrorAtStartup(t *testing.T) {
 		if st := s.exit(t, 5*time.Second); st.ExitCode() != 1 {
 			t.Fatalf("%s: exit code = %d, want 1", file, st.ExitCode())
 		}
-		if f := s.errOut.wait(t, "views"); f.str("level") != "FATAL" || !strings.Contains(f.str("err"), want) {
+		if f := s.errOut.wait(t, "views"); f.Str("level") != "FATAL" || !strings.Contains(f.Str("err"), want) {
 			t.Errorf("%s: fatal record = %v", file, f)
 		}
 	}

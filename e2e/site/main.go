@@ -156,14 +156,13 @@ type config struct {
 }
 
 func main() {
+	log := logging.Init()
 	var cfg config
-	cfgErr := envconfig.Load(&cfg, ".env", ".env_local")
-	log, err := logging.New(cfg.LogLevel)
-	if err != nil {
-		logging.Fatal(slog.Default(), "log level", "err", err)
+	if err := envconfig.Load(&cfg, ".env", ".env_local"); err != nil {
+		logging.Fatal(log, "config", "err", err)
 	}
-	if cfgErr != nil {
-		logging.Fatal(log, "config", "err", cfgErr)
+	if err := logging.SetLevel(cfg.LogLevel); err != nil {
+		logging.Fatal(log, "log level", "err", err)
 	}
 	log = logging.Named(log, "site")
 	slog.SetDefault(log)

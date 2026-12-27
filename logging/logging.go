@@ -23,8 +23,9 @@ import (
 // LevelFatal is the level of records written by Fatal.
 const LevelFatal = slog.Level(12)
 
-// New returns a logger that writes records at level and above to stdout and
-// stderr. level is debug, info, warn (or warning), error or fatal, in any case.
+// New returns a separate logger with a fixed level; a program's own logger
+// comes from Init and SetLevel. It writes records at level and above to stdout and
+// stderr. level is a name parseLevel accepts.
 func New(level string) (*slog.Logger, error) {
 	lv, err := parseLevel(level)
 	if err != nil {
@@ -33,9 +34,34 @@ func New(level string) (*slog.Logger, error) {
 	return NewWithWriters(lv, os.Stdout, os.Stderr), nil
 }
 
-// NewWithWriters is New with the level parsed and the two outputs given:
-// records below slog.LevelError go to out, the others to errOut.
-func NewWithWriters(level slog.Level, out, errOut io.Writer) *slog.Logger {
+// level is the level of the loggers Init makes, set by SetLevel.
+var level slog.LevelVar
+
+// Init makes the program's logger, at info until SetLevel, and makes it
+// slog.Default. A program calls it first, so that an error reading its
+// configuration (the level among it) is a JSON record on stderr too, then
+// SetLevel once the configuration is read.
+func Init() *slog.Logger {
+	log := NewWithWriters(&level, os.Stdout, os.Stderr)
+	slog.SetDefault(log)
+	return log
+}
+
+// SetLevel sets the level of the loggers Init made, and of those derived from
+// them; name is one parseLevel accepts. On an error the level stays as it was.
+func SetLevel(name string) error {
+	lv, err := parseLevel(name)
+	if err != nil {
+		return err
+	}
+	level.Set(lv)
+	return nil
+}
+
+// NewWithWriters is New with the level given and the two outputs given:
+// records below slog.LevelError go to out, the others to errOut. level is a
+// slog.Level, or a *slog.LevelVar to change it later.
+func NewWithWriters(level slog.Leveler, out, errOut io.Writer) *slog.Logger {
 	opts := &slog.HandlerOptions{
 		AddSource:   true,
 		Level:       level,
@@ -47,7 +73,8 @@ func NewWithWriters(level slog.Level, out, errOut io.Writer) *slog.Logger {
 	})
 }
 
-// parseLevel parses the level names New accepts.
+// parseLevel parses a level name: debug, info (or ""), warn (or warning),
+// error or fatal, in any case.
 func parseLevel(s string) (slog.Level, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case "debug":
@@ -72,8 +99,8 @@ func WithContext(ctx context.Context, logger *slog.Logger) context.Context {
 }
 
 // FromContext returns the logger ctx carries, or slog.Default() when it
-// carries none. Programs should call slog.SetDefault with the logger from New
-// at startup, so that the fallback writes the same format.
+// carries none; Init makes its logger slog.Default, so the fallback writes the
+// same format.
 func FromContext(ctx context.Context) *slog.Logger {
 	if logger, ok := ctx.Value(contextKey{}).(*slog.Logger); ok {
 		return logger

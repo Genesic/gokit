@@ -190,7 +190,7 @@ func TestTurnstileTestKey(t *testing.T) {
 	env := []string{"TURNSTILE_SITE_KEY=" + testKey, "TURNSTILE_SECRET=" + testSec,
 		"TURNSTILE_HOSTNAMES=example.com", "SITEVERIFY_URL=" + sv.URL}
 	_, rec := startFails(t, "", "turnstile", env...)
-	if strings.Contains(rec.str("err"), testSec) {
+	if strings.Contains(rec.Str("err"), testSec) {
 		t.Errorf("error shows the secret: %v", rec)
 	}
 	s := start(t, false, append(env, "TURNSTILE_ALLOW_TEST_KEY=true")...)

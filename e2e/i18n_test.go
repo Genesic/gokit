@@ -76,8 +76,8 @@ func TestI18nBroken(t *testing.T) {
 		"notflat": "en.json",
 	} {
 		_, rec := startFails(t, "", "i18n", "I18N_BROKEN="+name)
-		if !strings.Contains(rec.str("err"), want) {
-			t.Errorf("%s: %q, want it to name %s", name, rec.str("err"), want)
+		if !strings.Contains(rec.Str("err"), want) {
+			t.Errorf("%s: %q, want it to name %s", name, rec.Str("err"), want)
 		}
 	}
 }
