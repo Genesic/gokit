@@ -291,13 +291,21 @@ func Run(t testing.TB, c Cmd) Result {
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	defer cancel()
 	cmd := c.command(ctx)
+	// timed out only if the kill hit the program: Wait can outlast it by
+	// WaitDelay while a child holds the output, past the deadline
+	timedOut := false
+	cmd.Cancel = func() error {
+		err := cmd.Process.Kill()
+		timedOut = err == nil
+		return err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	err := wait(cmd)
-	if ctx.Err() != nil {
+	if timedOut {
 		t.Fatalf("%s still running after %s\nstdout:\n%s\nstderr:\n%s", filepath.Base(c.Path), within, tail(stdout.String(), 60), tail(stderr.String(), 60))
 	}
 	if exit := (*exec.ExitError)(nil); err != nil && !errors.As(err, &exit) {

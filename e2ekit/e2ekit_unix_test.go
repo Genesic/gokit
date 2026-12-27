@@ -68,3 +68,18 @@ func TestRunTimeoutChild(t *testing.T) {
 }
 
 func isChild(s string) bool { return strings.HasPrefix(s, "child=") }
+
+// A program that ended in time is not a timeout, though its child holds the
+// output past the deadline.
+func TestRunEndedChildPastTimeout(t *testing.T) {
+	var r e2ekit.Result
+	f := run(t, func(f *fakeT) {
+		r = e2ekit.Run(f, e2ekit.Cmd{Path: prog, Env: []string{"PROG=fork", "FORK_EXIT=1"}, Timeout: 500 * time.Millisecond})
+	})
+	if i := strings.Index(r.Stdout+f.msg(), "child="); i >= 0 {
+		syscall.Kill(childOf(t, strings.Fields((r.Stdout + f.msg())[i:])[0]), syscall.SIGKILL)
+	}
+	if f.failed || r.Code != 0 || !isChild(r.Stdout) {
+		t.Errorf("result %+v, msgs %q", r, f.msgs)
+	}
+}
