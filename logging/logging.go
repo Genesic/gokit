@@ -176,3 +176,44 @@ func (h *splitHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 func (h *splitHandler) WithGroup(name string) slog.Handler {
 	return &splitHandler{out: h.out.WithGroup(name), err: h.err.WithGroup(name)}
 }
+
+// ContextHandler returns a slog.Handler that hands each record to the handler
+// of FromContext(ctx), the context the record is logged with. It is for
+// libraries that take one fixed *slog.Logger but log with the caller's context,
+// such as gorm's slog logger: their records then carry the request ID.
+func ContextHandler() slog.Handler { return contextHandler{} }
+
+// contextHandler keeps WithAttrs and WithGroup calls and replays them on the
+// context's handler for every record, so a ContextHandler made With
+// attributes encodes them again each time: fine for gorm, which adds none.
+type contextHandler struct {
+	with []func(slog.Handler) slog.Handler
+}
+
+func (h contextHandler) handler(ctx context.Context) slog.Handler {
+	hh := FromContext(ctx).Handler()
+	for _, f := range h.with {
+		hh = f(hh)
+	}
+	return hh
+}
+
+func (h contextHandler) Enabled(ctx context.Context, lv slog.Level) bool {
+	return FromContext(ctx).Handler().Enabled(ctx, lv)
+}
+
+func (h contextHandler) Handle(ctx context.Context, r slog.Record) error {
+	return h.handler(ctx).Handle(ctx, r)
+}
+
+func (h contextHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return h.add(func(hh slog.Handler) slog.Handler { return hh.WithAttrs(attrs) })
+}
+
+func (h contextHandler) WithGroup(name string) slog.Handler {
+	return h.add(func(hh slog.Handler) slog.Handler { return hh.WithGroup(name) })
+}
+
+func (h contextHandler) add(f func(slog.Handler) slog.Handler) contextHandler {
+	return contextHandler{with: append(h.with[:len(h.with):len(h.with)], f)}
+}

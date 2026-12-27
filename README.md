@@ -135,6 +135,36 @@ Output:
 {"time":"2026-12-26T11:00:00.000+08:00","level":"INFO","source":"user/login.go:42","msg":"login","user_id":7,"logger":"user"}
 ```
 
+For a library that takes one fixed `*slog.Logger` but logs with the caller's context (gorm), pass
+`slog.New(logging.ContextHandler())`: each record goes to `FromContext(ctx)`, so it carries the request ID.
+
+## pgdb
+
+PostgreSQL for gorm, opened with safe defaults.
+
+```go
+type config struct {
+	DB pgdb.Config `envPrefix:"DB_"` // DB_DSN (required), DB_MAX_OPEN_CONNS 10, DB_MAX_IDLE_TIME 5m,
+	                                  // DB_CONNECT_TIMEOUT 10s, DB_SLOW_THRESHOLD 200ms, DB_LOG_QUERIES, DB_SIMPLE_PROTOCOL
+}
+db, err := pgdb.Open(ctx, cfg.DB) // *gorm.DB
+if err != nil {
+	logging.Fatal(log, "db", "err", err) // e.g. "pgdb: connect: server said SQLSTATE 28P01"
+}
+db.WithContext(r.Context()).First(&user, id) // its log records carry the request ID
+```
+
+- Every connection attempt, at start and every reconnect later, gives up after `ConnectTimeout`; Open's check as a
+  whole too (pgx tries each address of the host, TLS then plain), and the check of a pooled connection idle for
+  over 1s before reuse (one a firewall dropped silently would otherwise hang the query).
+- A failed start says only why (DSN does not parse, SQLSTATE, host lookup failed, connection refused, no answer):
+  pgx's errors can quote part of a mistyped password. Percent-encode a password with characters other than `A-Za-z0-9-._~`.
+- gorm logs failed queries as errors, slower ones than `SlowThreshold` as warnings (every query with
+  `LogQueries`), with placeholders instead of values; record-not-found is not logged.
+- The pool keeps `MaxOpenConns` connections open when idle, each for up to `MaxIdleTime`: shorter than the 10 minutes
+  after which GCP's firewall drops an idle connection silently. Single writes are not wrapped in a transaction.
+- `SimpleProtocol` turns off server-side prepared statements, for queries whose text changes every time.
+
 ## clientip
 
 The visitor's address behind nginx (nginx must be the outermost proxy and set `X-Real-IP $remote_addr`).
@@ -312,7 +342,7 @@ m.Check(t, pg, modelsSQL)                           // atlas.sum, replay, apply 
 ## e2e
 
 `e2e/site` is a small site built only from gokit packages. `e2e` builds it, runs it as a real process and checks
-config from .env files and ENV_PATH (errors hiding secrets), sealed tokens, bcrypt passwords, Turnstile (against a fake siteverify, and the real one with Cloudflare's public test keys when online), sitemaps, translations and language choice, hashids, JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
+config from .env files and ENV_PATH (errors hiding secrets), sealed tokens, bcrypt passwords, Turnstile (against a fake siteverify, and the real one with Cloudflare's public test keys when online), sitemaps, translations and language choice, hashids, pgdb (against a PostgreSQL container: needs Docker), JSON logs on stdout/stderr, client IPs, request IDs, the access log, panic recovery, page rendering, minified assets (run in goja before and after), static file headers, 304s and gzip, the build stamp, graceful
 shutdown on SIGTERM, a second SIGTERM, and exit codes.
 
 ```sh

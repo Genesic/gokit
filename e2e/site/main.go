@@ -25,6 +25,7 @@
 //	GET /own/{page}?name=             a page of templates/pages through Execute; on error 500 with the site's own error page
 //	GET /main/{page}?name=            a page of templates/main: pages call base.html, {{ }}
 //	GET /static/...                   static/ with its .js and .css minified, through assets.Handler
+//	GET /pg/...                       pgdb, only with DB_DSN (see withDB)
 //
 // Every route goes through middleware RequestID, AccessLog(info), Recoverer
 // and SecurityHeaders.
@@ -207,9 +208,11 @@ func main() {
 		ipOf = res.From
 	}
 
+	db := openDB(ctx, log)
+
 	w := &worker{stop: make(chan struct{}), stuck: cfg.WorkerStuck, failAfter: time.Duration(cfg.WorkerFailMS) * time.Millisecond}
 
-	h := middleware.Chain(routes(cfg, ipOf, vs, static, ids, tv, cat),
+	h := middleware.Chain(withDB(routes(cfg, ipOf, vs, static, ids, tv, cat), db),
 		middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil),
 		middleware.SecurityHeaders)
 	err = app.Run(ctx,

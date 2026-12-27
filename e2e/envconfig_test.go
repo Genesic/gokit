@@ -70,8 +70,14 @@ func configFails(t *testing.T, dir string, env ...string) string {
 // record msg on stderr, and returns the site and that record.
 func startFails(t *testing.T, dir, msg string, env ...string) (*site, record) {
 	t.Helper()
+	return startFailsWithin(t, dir, msg, 5*time.Second, env...)
+}
+
+// startFailsWithin is startFails with the time the site gets to stop.
+func startFailsWithin(t *testing.T, dir, msg string, within time.Duration, env ...string) (*site, record) {
+	t.Helper()
 	s := startIn(t, dir, true, env...)
-	if st := s.exit(t, 5*time.Second); st.ExitCode() != 1 {
+	if st := s.exit(t, within); st.ExitCode() != 1 {
 		t.Fatalf("exit code = %d, want 1", st.ExitCode())
 	}
 	f := s.errOut.wait(t, msg)

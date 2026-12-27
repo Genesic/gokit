@@ -172,3 +172,24 @@ func TestInitSetLevel(t *testing.T) {
 		t.Errorf("after SetLevel(loud): %v", err)
 	}
 }
+
+// ContextHandler writes with the context's logger, keeping attributes and
+// groups added to it, and its level.
+func TestContextHandler(t *testing.T) {
+	var buf bytes.Buffer
+	ctxLog := slog.New(slog.NewJSONHandler(&buf, nil)).With("request_id", "r1")
+	ctx := WithContext(context.Background(), ctxLog)
+	l := slog.New(ContextHandler()).With("a", 1).WithGroup("g")
+	l.InfoContext(ctx, "hi", "b", 2)
+	var got map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("%v: %s", err, buf.String())
+	}
+	g, _ := got["g"].(map[string]any)
+	if got["request_id"] != "r1" || got["a"] != float64(1) || g["b"] != float64(2) {
+		t.Errorf("record = %s", buf.String())
+	}
+	if l.Handler().Enabled(WithContext(ctx, slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))), slog.LevelInfo) {
+		t.Error("Enabled ignores the context's level")
+	}
+}
