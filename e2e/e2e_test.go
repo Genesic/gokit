@@ -110,7 +110,7 @@ func (s *site) get(t *testing.T, path string, header ...string) string {
 	return body
 }
 
-// do sends GET path with header pairs and returns the response and its body.
+// do sends GET path with header pairs (a key twice is two lines) and returns the response and its body.
 func (s *site) do(t *testing.T, path string, header ...string) (*http.Response, string) {
 	t.Helper()
 	req, err := http.NewRequest("GET", "http://"+s.addr+path, nil)
@@ -118,7 +118,7 @@ func (s *site) do(t *testing.T, path string, header ...string) (*http.Response, 
 		t.Fatal(err)
 	}
 	for i := 0; i+1 < len(header); i += 2 {
-		req.Header.Set(header[i], header[i+1])
+		req.Header.Add(header[i], header[i+1])
 	}
 	return send(t, req)
 }
@@ -133,7 +133,7 @@ func (s *site) post(t *testing.T, path string, form url.Values, header ...string
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	for i := 0; i+1 < len(header); i += 2 {
-		req.Header.Set(header[i], header[i+1])
+		req.Header.Add(header[i], header[i+1])
 	}
 	return send(t, req)
 }

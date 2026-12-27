@@ -177,3 +177,33 @@ func TestStaticSymlinkedDir(t *testing.T) {
 		t.Errorf("through the symlink: %d, want 404", resp.StatusCode)
 	}
 }
+
+// A header sent as several lines, or spelled another way RFC 9110 allows,
+// means the same as its usual form.
+func TestStaticHeaderSpellings(t *testing.T) {
+	s := start(t, false)
+	const p = "/static/txt/big.txt"
+	gzResp, _ := s.do(t, p, "Accept-Encoding", "gzip")
+	plainResp, _ := s.do(t, p, "Accept-Encoding", "identity")
+	gzTag, tag := gzResp.Header.Get("ETag"), plainResp.Header.Get("ETag")
+	for _, c := range []struct {
+		name   string
+		header []string
+		status int
+		gzip   bool
+	}{
+		{"If-None-Match on two lines", []string{"Accept-Encoding", "identity", "If-None-Match", gzTag, "If-None-Match", tag}, 304, false},
+		{"If-Match on two lines", []string{"Accept-Encoding", "identity", "If-Match", gzTag, "If-Match", tag}, 200, false},
+		{"gzip;Q=0", []string{"Accept-Encoding", "gzip;Q=0"}, 200, false},
+		{"*;Q=0", []string{"Accept-Encoding", "*;Q=0"}, 200, false},
+		{"* then gzip;q=0", []string{"Accept-Encoding", "*", "Accept-Encoding", "gzip;q=0"}, 200, false},
+		{"br then gzip", []string{"Accept-Encoding", "br", "Accept-Encoding", "gzip"}, 200, true},
+		{"x-gzip", []string{"Accept-Encoding", "x-gzip"}, 200, true},
+		{"x-gzip;q=0, *", []string{"Accept-Encoding", "x-gzip;q=0, *"}, 200, false},
+	} {
+		resp, _ := s.do(t, p, c.header...)
+		if gz := resp.Header.Get("Content-Encoding") == "gzip"; resp.StatusCode != c.status || gz != c.gzip {
+			t.Errorf("%s: %d, gzip %v; want %d, gzip %v", c.name, resp.StatusCode, gz, c.status, c.gzip)
+		}
+	}
+}

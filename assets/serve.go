@@ -151,6 +151,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	r = joinLines(r)
 	hd := w.Header()
 	hd.Set("Content-Type", f.ctype)
 	if r.URL.RawQuery != "" && r.URL.Query().Get("v") == buildinfo.Version() {
@@ -162,7 +163,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.gz != nil {
 		hd.Add("Vary", "Accept-Encoding")
 		// a range counts bytes of the plain file
-		if r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		if r.Header.Get("Range") == "" && acceptsGzip(strings.Join(r.Header.Values("Accept-Encoding"), ",")) {
 			hd.Set("Content-Encoding", "gzip")
 			body, etag = f.gz, `"`+f.etag+`-gz"`
 			// ServeContent sends no Content-Length with a Content-Encoding
@@ -172,6 +173,24 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hd.Set("ETag", etag)
 	// a zero time sends no Last-Modified; ServeContent does 304, Range and HEAD
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(body))
+}
+
+// conditionals may come as several lines, which mean the same as one line
+// joined with ", " (RFC 9110); ServeContent reads only the first.
+var conditionals = []string{"If-None-Match", "If-Match"}
+
+// joinLines returns r, or a copy of it with each of conditionals on one line.
+func joinLines(r *http.Request) *http.Request {
+	copied := false
+	for _, k := range conditionals {
+		if v := r.Header.Values(k); len(v) > 1 {
+			if !copied {
+				r, copied = r.Clone(r.Context()), true
+			}
+			r.Header.Set(k, strings.Join(v, ", "))
+		}
+	}
+	return r
 }
 
 // lengthWriter sets Content-Length on a 200, the one status that carries the
@@ -188,12 +207,16 @@ func (w lengthWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
-// acceptsGzip reports whether an Accept-Encoding header allows gzip.
+// acceptsGzip reports whether an Accept-Encoding header allows gzip. Names
+// and q are case-insensitive, and x-gzip is gzip (RFC 9110).
 func acceptsGzip(header string) bool {
 	star := false
-	for item := range strings.SplitSeq(header, ",") {
+	for item := range strings.SplitSeq(strings.ToLower(header), ",") {
 		name, params, _ := strings.Cut(item, ";")
-		name = strings.ToLower(strings.TrimSpace(name))
+		name = strings.TrimSpace(name)
+		if name == "x-gzip" {
+			name = "gzip"
+		}
 		if name != "gzip" && name != "*" {
 			continue
 		}
