@@ -383,3 +383,21 @@ func TestRecords(t *testing.T) {
 		t.Errorf("msgs %q", f.msgs)
 	}
 }
+
+// Run's output reads as Records the way Lines does.
+func TestParseRecords(t *testing.T) {
+	r := e2ekit.Run(t, e2ekit.Cmd{Path: prog, Env: []string{"PROG=json"}})
+	rs := e2ekit.ParseRecords(r.Stdout)
+	if len(rs) != 4 || rs[1].Str("raw") != "plain text" || rs[2].Str("raw") != "null" {
+		t.Errorf("records %v", rs)
+	}
+	if e2ekit.FindMsg(rs, "oops").Str("err") != "boom" || e2ekit.FindMsg(rs, "nosuch") != nil {
+		t.Errorf("FindMsg on %v", rs)
+	}
+	if rs := e2ekit.ParseRecords(""); len(rs) != 0 {
+		t.Errorf("no output: %v", rs)
+	}
+	if rs := e2ekit.ParseRecords("a\n\nb"); len(rs) != 3 || rs[1].Str("raw") != "" {
+		t.Errorf("blank line: %v", rs)
+	}
+}

@@ -541,10 +541,8 @@ func TestViewUnknownPageNotFound(t *testing.T) {
 		t.Errorf("status = %d, want 404", resp.StatusCode)
 	}
 	s.out.wait(t, "access") // the request is over
-	for _, r := range s.errOut.Records() {
-		if r.Str("msg") == "render failed" {
-			t.Errorf("unknown page logged an error: %v", r)
-		}
+	if r := e2ekit.FindMsg(s.errOut.Records(), "render failed"); r != nil {
+		t.Errorf("unknown page logged an error: %v", r)
 	}
 }
 

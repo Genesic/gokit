@@ -68,11 +68,12 @@ Cloudflare being down means no one passes: turn the check off by config during a
 ## sitemap
 
 A sitemap for robots.txt: data files of at most 50,000 URLs and 50 MB (`sitemap1.xml`... or `.xml.gz`) and the index
-`sitemap.xml`. Written next to dir and moved in only when Close succeeds, so crawlers never see a partial file and a
-failed run changes nothing; files the new index no longer lists are removed; a second run at once gets `ErrLocked`.
+`sitemap.xml`. Written to `.<base>.sitemap-tmp` beside dir (so keep dir's parent out of the web root) and moved in
+only when Close succeeds, so crawlers never see a partial file and a failed run changes nothing; files the new index no
+longer lists are removed; a second run at once gets `ErrLocked`.
 
 ```go
-w, err := sitemap.Create("public/sitemaps", sitemap.Options{Site: "https://example.com", Path: "/sitemaps/", Gzip: true})
+w, err := sitemap.Create("sitemaps", sitemap.Options{Site: "https://example.com", Path: "/sitemaps/", Gzip: true})
 defer w.Abort() // after Close, does nothing
 err = w.Add(sitemap.URL{Loc: "/search/0912345678", ChangeFreq: "weekly", Priority: "0.8"}) // sitemap.ErrInvalidURL: skip it
 files, err := w.Close()
@@ -280,6 +281,7 @@ web := e2ekit.Start(t, e2ekit.Cmd{
 })
 web.Stdout.Wait(t, "listening", 5*time.Second, func(l string) bool { return strings.Contains(l, "listening") })
 rec := web.Stderr.WaitMsg(t, "oops", 5*time.Second) // JSON log records: rec.Str("err"); WaitRecord(t, what, within, match), Records()
+rec = e2ekit.FindMsg(e2ekit.ParseRecords(r.Stderr), "migrated") // r from Run above, its output as records; nil if none
 // in TestMain, with no test yet: p, err := e2ekit.StartProc(cmd); defer p.Close(); on failure print p.Tail(60)
 ```
 

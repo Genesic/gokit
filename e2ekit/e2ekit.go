@@ -444,12 +444,33 @@ func parseRecord(line string) Record {
 }
 
 // Records are the lines so far as Records.
-func (l *Lines) Records() []Record {
-	var rs []Record
-	for _, line := range l.All() {
+func (l *Lines) Records() []Record { return records(l.All()) }
+
+// ParseRecords reads output, such as Run's Result.Stdout, as Records, one a
+// line.
+func ParseRecords(output string) []Record {
+	if output = strings.TrimSuffix(output, "\n"); output == "" {
+		return nil
+	}
+	return records(strings.Split(output, "\n"))
+}
+
+func records(lines []string) []Record {
+	rs := make([]Record, 0, len(lines))
+	for _, line := range lines {
 		rs = append(rs, parseRecord(line))
 	}
 	return rs
+}
+
+// FindMsg is the first of rs whose msg is msg, or nil.
+func FindMsg(rs []Record, msg string) Record {
+	for _, r := range rs {
+		if r.Str("msg") == msg {
+			return r
+		}
+	}
+	return nil
 }
 
 // WaitRecord is Wait for the first Record match accepts.

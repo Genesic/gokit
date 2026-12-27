@@ -2,14 +2,17 @@
 // and 50 MB each (sitemaps.org's limits), sitemap1.xml, sitemap2.xml... (or
 // .xml.gz), and the index sitemap.xml listing them, for robots.txt.
 //
-// The files are written to a staging directory next to dir and moved in only
+// The files are written to a staging directory next to dir, .<base of
+// dir>.sitemap-tmp in dir's parent, and moved in only
 // when everything is written: data files first, then the index, then data
 // files the new index no longer lists are removed (as far as possible). Each
 // move is atomic, so a crawler never sees a partial file or an index naming a
 // missing one, and a run that fails or is aborted before the moves leaves dir
-// as it was. Two runs on one dir at once are refused (ErrLocked).
+// as it was. Two runs on one dir at once are refused (ErrLocked). Keep dir's
+// parent out of the web root, or the web server serves the staging directory
+// too: write to sitemaps/ and serve it at /sitemaps/, not public/sitemaps.
 //
-//	w, err := sitemap.Create("public/sitemaps", sitemap.Options{Site: "https://example.com", Path: "/sitemaps/", Gzip: true})
+//	w, err := sitemap.Create("sitemaps", sitemap.Options{Site: "https://example.com", Path: "/sitemaps/", Gzip: true})
 //	defer w.Abort() // after Close, does nothing
 //	err = w.Add(sitemap.URL{Loc: "/search/0912345678", ChangeFreq: "weekly", Priority: "0.8"})
 //	files, err := w.Close()
