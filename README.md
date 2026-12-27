@@ -215,6 +215,9 @@ v, err := view.New(templateFS, view.Options{
 })
 
 v.Render(w, r, http.StatusOK, "home", data) // buffered: a template error logs and answers a plain 500
+
+var buf bytes.Buffer                           // or the site's own error page:
+if err := v.Execute(&buf, "home", data); err != nil { /* log, send the error page */ }
 ```
 
 - `[[asset "/js/app.js"]]` gives `/js/app.js?v=<buildinfo.Version()>`.

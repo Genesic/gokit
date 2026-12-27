@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"net/http"
 	"path"
@@ -163,25 +164,33 @@ func (v *View) Has(name string) bool {
 	return ok
 }
 
+// Execute executes the page with data into w and returns the error, if any,
+// without logging it or touching a response. A template that fails halfway
+// has already written part of the page to w, so a site that wants its own
+// error page executes into a buffer and sends the buffer only on success.
+// Render does this for sites that are fine with a plain 500.
+func (v *View) Execute(w io.Writer, name string, data any) error {
+	t, ok := v.pages[name]
+	switch {
+	case !ok:
+		return fmt.Errorf("view: unknown page %q", name)
+	case v.layout != "":
+		return t.ExecuteTemplate(w, v.layout, data)
+	default:
+		return t.Execute(w, data)
+	}
+}
+
 // Render executes the page with data into a buffer, then writes it with
 // status, so a template error never sends half a page: it logs the error
 // (with the request's logger) and answers a plain 500 that is not cached and
 // sets no cookie. Otherwise headers set before Render are kept, and
 // Content-Type defaults to text/html. The error is returned for callers that
-// want it; the response is already handled.
+// want it; the response is already handled. For a site's own error page, use
+// Execute.
 func (v *View) Render(w http.ResponseWriter, r *http.Request, status int, name string, data any) error {
-	t, ok := v.pages[name]
-	var err error
 	var buf bytes.Buffer
-	switch {
-	case !ok:
-		err = fmt.Errorf("view: unknown page %q", name)
-	case v.layout != "":
-		err = t.ExecuteTemplate(&buf, v.layout, data)
-	default:
-		err = t.Execute(&buf, data)
-	}
-	if err != nil {
+	if err := v.Execute(&buf, name, data); err != nil {
 		logging.FromContext(r.Context()).Error("render failed", "page", name, "err", err)
 		h := w.Header()
 		for _, k := range []string{"Set-Cookie", "ETag", "Last-Modified", "Expires"} {
@@ -195,7 +204,7 @@ func (v *View) Render(w http.ResponseWriter, r *http.Request, status int, name s
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	}
 	w.WriteHeader(status)
-	_, err = w.Write(buf.Bytes())
+	_, err := w.Write(buf.Bytes())
 	return err
 }
 

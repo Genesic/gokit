@@ -532,6 +532,29 @@ func TestViewRenderError(t *testing.T) {
 	}
 }
 
+// Execute gives a site the page or the error, and nothing else: the site
+// sends the same page Render would, or its own error page instead of the
+// plain 500, and Execute logs nothing itself.
+func TestViewExecute(t *testing.T) {
+	s := start(t, false)
+	if own, rendered := s.get(t, "/own/home?name=Ann"), s.get(t, "/view/home?name=Ann"); own != rendered || !strings.Contains(own, "<p>Hello Ann</p>") {
+		t.Errorf("own = %q, Render = %q", own, rendered)
+	}
+	for _, path := range []string{"/own/broken", "/own/nosuchpage"} {
+		resp, body := s.do(t, path)
+		if resp.StatusCode != http.StatusInternalServerError || body != "<h1>our own error page</h1>" {
+			t.Errorf("%s = %d %q", path, resp.StatusCode, body)
+		}
+		id := resp.Header.Get("X-Request-Id")
+		s.errOut.WaitRecord(t, "own page failed "+id, 5*time.Second, func(r record) bool {
+			return r.Str("msg") == "own page failed" && r.Str("request_id") == id && r.Str("err") != ""
+		})
+	}
+	if r := e2ekit.FindMsg(s.errOut.Records(), "render failed"); r != nil {
+		t.Errorf("Execute logged: %v", r)
+	}
+}
+
 // Has lets a site answer 404 for a page name from the URL, without an error
 // record.
 func TestViewUnknownPageNotFound(t *testing.T) {

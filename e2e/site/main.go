@@ -22,6 +22,7 @@
 //	GET /cached   Headers sets "cache-control" (lower case), the handler sets Cache-Control
 //	GET /api/ping "pong", through NoStore
 //	GET /view/{page}?name=&nocache=1&cache=1&cookie=1  a page of templates/pages: layout executed, [[ ]]; 404 if none
+//	GET /own/{page}?name=             a page of templates/pages through Execute; on error 500 with the site's own error page
 //	GET /main/{page}?name=            a page of templates/main: pages call base.html, {{ }}
 //	GET /static/...                   static/ with its .js and .css minified, through assets.Handler
 //
@@ -30,6 +31,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"errors"
@@ -264,6 +266,18 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.H
 			http.SetCookie(w, &http.Cookie{Name: "seen", Value: "1"})
 		}
 		vs.pages.Render(w, r, http.StatusOK, r.PathValue("page"), pageData{Name: q.Get("name"), Lang: langOf(r)})
+	})
+	// A site's own error page: Execute into a buffer, send it only on success.
+	mux.HandleFunc("GET /own/{page}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		var buf bytes.Buffer
+		if err := vs.pages.Execute(&buf, r.PathValue("page"), pageData{Name: r.URL.Query().Get("name"), Lang: langOf(r)}); err != nil {
+			logging.FromContext(r.Context()).Error("own page failed", "err", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, "<h1>our own error page</h1>")
+			return
+		}
+		w.Write(buf.Bytes())
 	})
 	mux.HandleFunc("GET /main/{page}", func(w http.ResponseWriter, r *http.Request) {
 		vs.main.Render(w, r, http.StatusOK, r.PathValue("page"), pageData{Name: r.URL.Query().Get("name")})
