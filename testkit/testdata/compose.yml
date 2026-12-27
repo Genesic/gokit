@@ -1,6 +1,8 @@
 services:
   postgres:
     image: postgres:17.12
+  mongo:
+    image: mongo:4.4.10
   valkey:
     image: valkey/valkey:9.2.2
   app:

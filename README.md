@@ -285,7 +285,7 @@ Run e2e tests with `-count=1`: go test cannot see that a program it did not buil
 ## testkit
 
 A module of its own (`go get github.com/Genesic/gokit/testkit`), so its Docker dependencies stay out of gokit:
-throwaway PostgreSQL and Valkey with testcontainers, in the images production runs, and checks of Atlas migrations.
+throwaway PostgreSQL, MongoDB and Valkey with testcontainers, in the images production runs, and checks of Atlas migrations.
 Needs Docker; the migration checks need Atlas (`E2E_ATLAS` or on PATH) and fail without it. Run with `-count=1`:
 go test cannot see the files Atlas reads.
 
@@ -293,6 +293,8 @@ go test cannot see the files Atlas reads.
 pg := testkit.NewPostgres(t, testkit.ComposeImage(t, "../infra/docker-compose.yaml", "postgres")) // pg.DSN; StartPostgres in TestMain
 dsn := pg.NewDB(t, "case1")                                                                      // an empty database, dropped after the test
 kv := testkit.NewValkey(t, "valkey/valkey:9.2.2")                                                // kv.Addr
+mg := testkit.NewMongo(t, "mongo:4.4.10")                                                        // mg.DSN, no authentication; StartMongo in TestMain
+mgURL := mg.NewDB(t, "case1")                                                                    // mongodb://host:port/case1, a database not in use, dropped after the test
 
 m := testkit.Migrations{Root: "..", Env: "whocall"} // atlas.hcl in .., env "whocall" with url = var.url and its migration dir
 m.Apply(t, dsn)                                     // as a deploy does; returns how many were applied

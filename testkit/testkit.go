@@ -1,5 +1,5 @@
-// Package testkit starts throwaway PostgreSQL and Valkey in Docker (with
-// testcontainers) for a site's tests, and checks its Atlas migrations.
+// Package testkit starts throwaway PostgreSQL, MongoDB and Valkey in Docker
+// (with testcontainers) for a site's tests, and checks its Atlas migrations.
 //
 // Images are given by the site, the same as production's; ComposeImage reads
 // one from a docker-compose file so the two cannot drift:
@@ -103,7 +103,12 @@ func (p *Postgres) NewDB(t testing.TB, name string) string {
 		t.Fatalf("testkit: create database %s: %v", name, err)
 	}
 	t.Cleanup(func() { p.db.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
-	u, err := url.Parse(p.DSN)
+	return dbURL(t, p.DSN, name)
+}
+
+// dbURL is dsn with database name as its path.
+func dbURL(t testing.TB, dsn, name string) string {
+	u, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,9 @@ import (
 	"time"
 
 	"github.com/Genesic/gokit/testkit"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // These tests start real containers: they need Docker, and Atlas for the
@@ -344,5 +348,96 @@ func TestAtlasRelative(t *testing.T) {
 	t.Setenv("E2E_ATLAS", bin)
 	if n := site.Apply(t, "postgres://unused"); n != 0 { // Root is testdata
 		t.Errorf("%d", n)
+	}
+}
+
+// MongoDB from a compose file, as re-news runs it; each NewDB is a separate
+// database, dropped when the test ends.
+func TestMongo(t *testing.T) {
+	t.Parallel()
+	m := testkit.NewMongo(t, testkit.ComposeImage(t, compose, "mongo"))
+	ctx := context.Background()
+	admin := connect(t, m.DSN)
+	var info bson.M
+	if err := admin.Database("admin").RunCommand(ctx, bson.D{{Key: "buildInfo", Value: 1}}).Decode(&info); err != nil || info["version"] != "4.4.10" {
+		t.Errorf("version %v, %v", info["version"], err)
+	}
+	exists := func(name string) bool {
+		names, err := admin.ListDatabaseNames(ctx, bson.D{{Key: "name", Value: name}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(names) == 1
+	}
+	var dsnA string
+	f := run(t, func(f *fakeT) {
+		dsnA = m.NewDB(f, "kit_a")
+		a, b := connect(t, dsnA), connect(t, m.NewDB(f, "kit_b"))
+		if _, err := a.Database("kit_a").Collection("items").InsertOne(ctx, bson.D{{Key: "x", Value: 1}}); err != nil {
+			t.Error(err)
+		}
+		if n, err := b.Database("kit_b").Collection("items").CountDocuments(ctx, bson.D{}); err != nil || n != 0 {
+			t.Errorf("kit_b sees %d items, %v", n, err)
+		}
+		if !exists("kit_a") {
+			t.Error("kit_a not created")
+		}
+		m.NewDB(f, "kit_b") // twice, still empty
+	})
+	if !strings.Contains(f.msg(), `NewDB("kit_b"): want a new lowercase name; it is in use`) || exists("kit_a") || exists("kit_b") {
+		t.Errorf("msgs %q, kit_a left %v, kit_b left %v", f.msgs, exists("kit_a"), exists("kit_b"))
+	}
+	if !strings.HasSuffix(dsnA, "/kit_a") {
+		t.Errorf("dsn %s", dsnA)
+	}
+	for _, name := range []string{"Upper", "a.b", "a/b"} {
+		if f := run(t, func(f *fakeT) { m.NewDB(f, name) }); !strings.Contains(f.msg(), "want a new lowercase name") {
+			t.Errorf("%q: %q", name, f.msgs)
+		}
+	}
+	// system databases are refused by name, whether they exist yet or not
+	for _, name := range []string{"admin", "local", "config"} {
+		if f := run(t, func(f *fakeT) { m.NewDB(f, name) }); !strings.Contains(f.msg(), "not a MongoDB system database") {
+			t.Errorf("%q: %q", name, f.msgs)
+		}
+	}
+	// a database that exists outside NewDB is not handed out
+	if _, err := admin.Database("kit_other").Collection("c").InsertOne(ctx, bson.D{}); err != nil {
+		t.Fatal(err)
+	}
+	if f := run(t, func(f *fakeT) { m.NewDB(f, "kit_other") }); !strings.Contains(f.msg(), "in use") {
+		t.Errorf("%q", f.msgs)
+	}
+	if !exists("kit_other") {
+		t.Error("NewDB dropped a database it did not give out")
+	}
+}
+
+func connect(t *testing.T, dsn string) *mongo.Client {
+	t.Helper()
+	c, err := mongo.Connect(options.Client().ApplyURI(dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Disconnect(context.Background()) })
+	return c
+}
+
+// NewMongo removes its container when the test ends.
+func TestNewMongoRemoved(t *testing.T) {
+	t.Parallel()
+	var dsn string
+	f := run(t, func(f *fakeT) { dsn = testkit.NewMongo(f, testkit.ComposeImage(t, compose, "mongo")).DSN })
+	if f.failed {
+		t.Fatal(f.msgs)
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a plain dial: the driver would retry until its selection timeout
+	if c, err := net.DialTimeout("tcp", u.Host, 3*time.Second); err == nil {
+		c.Close()
+		t.Error("still answering after the test ended")
 	}
 }
