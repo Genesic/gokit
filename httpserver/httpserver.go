@@ -49,6 +49,11 @@ func ListenAndServe(ctx context.Context, addr string, handler http.Handler) erro
 // shutdown can finish. On cancel it stops accepting and waits up to
 // ShutdownTimeout. Serve closes ln. It returns nil after a clean shutdown, and
 // the serve or shutdown error otherwise.
+//
+// net/http's Shutdown checks for idle connections at most every 0.5s and not
+// once more at its deadline, so a request that finishes in the last 0.5s of
+// ShutdownTimeout still gets its full response, yet Serve may return
+// context.DeadlineExceeded.
 func Serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
 	base := context.WithoutCancel(ctx)
 	srv.BaseContext = func(net.Listener) context.Context { return base }
