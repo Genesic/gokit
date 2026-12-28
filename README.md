@@ -324,6 +324,7 @@ web.Stdout.Wait(t, "listening", 5*time.Second, func(l string) bool { return stri
 rec := web.Stderr.WaitMsg(t, "oops", 5*time.Second) // JSON log records: rec.Str("err"); WaitRecord(t, what, within, match), Records()
 rec = e2ekit.FindMsg(e2ekit.ParseRecords(r.Stderr), "migrated") // r from Run above, its output as records; nil if none
 // in TestMain, with no test yet: p, err := e2ekit.StartProc(cmd); defer p.Close(); on failure print p.Tail(60)
+state, ended := web.Exited() // without waiting; web.Wait(t, within) waits
 ```
 
 Run e2e tests with `-count=1`: go test cannot see that a program it did not build has changed.
@@ -337,6 +338,7 @@ go test cannot see the files Atlas reads.
 
 ```go
 pg := testkit.NewPostgres(t, testkit.ComposeImage(t, "../infra/docker-compose.yaml", "postgres")) // pg.DSN; StartPostgres in TestMain
+// in TestMain: image, err := testkit.ReadComposeImage("../infra/docker-compose.yaml", "postgres")
 dsn := pg.NewDB(t, "case1")                                                                      // an empty database, dropped after the test
 kv := testkit.NewValkey(t, "valkey/valkey:9.2.2")                                                // kv.Addr
 mg := testkit.NewMongo(t, "mongo:4.4.10")                                                        // mg.DSN, no authentication; StartMongo in TestMain

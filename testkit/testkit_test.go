@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -178,6 +180,17 @@ func TestComposeImage(t *testing.T) {
 		if f := run(t, func(f *fakeT) { testkit.ComposeImage(f, compose, svc) }); !strings.Contains(f.msg(), want) {
 			t.Errorf("%s: %q", svc, f.msgs)
 		}
+	}
+	if got, err := testkit.ReadComposeImage(compose, "postgres"); got != "postgres:17.12" || err != nil {
+		t.Errorf("ReadComposeImage: %q, %v", got, err)
+	}
+	for svc, want := range map[string]string{"app": `no image for service "app"`, "nosuch": `no image for service "nosuch"`} {
+		if got, err := testkit.ReadComposeImage(compose, svc); got != "" || err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ReadComposeImage %s: %q, %v", svc, got, err)
+		}
+	}
+	if _, err := testkit.ReadComposeImage("testdata/nosuch.yml", "postgres"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadComposeImage of a missing file: %v", err)
 	}
 }
 

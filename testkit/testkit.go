@@ -167,12 +167,22 @@ func NewValkey(t testing.TB, image string) *Valkey {
 func (v *Valkey) Close() error { return testcontainers.TerminateContainer(v.c) }
 
 // ComposeImage returns the image of service in a docker-compose file, so a
-// test runs what production runs.
+// test runs what production runs. It fails t if there is none.
 func ComposeImage(t testing.TB, file, service string) string {
 	t.Helper()
-	b, err := os.ReadFile(file)
+	image, err := ReadComposeImage(file, service)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return image
+}
+
+// ReadComposeImage is ComposeImage for TestMain, where there is no t (as
+// for StartPostgres).
+func ReadComposeImage(file, service string) (string, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
 	}
 	var compose struct {
 		Services map[string]struct {
@@ -180,11 +190,11 @@ func ComposeImage(t testing.TB, file, service string) string {
 		} `yaml:"services"`
 	}
 	if err := yaml.Unmarshal(b, &compose); err != nil {
-		t.Fatalf("testkit: %s: %v", file, err)
+		return "", fmt.Errorf("testkit: %s: %w", file, err)
 	}
 	image := compose.Services[service].Image
 	if image == "" {
-		t.Fatalf("testkit: %s: no image for service %q", file, service)
+		return "", fmt.Errorf("testkit: %s: no image for service %q", file, service)
 	}
-	return image
+	return image, nil
 }

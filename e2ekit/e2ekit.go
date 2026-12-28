@@ -260,8 +260,8 @@ func (p *Proc) Close() {
 // if it has.
 func (p *Proc) Tail(n int) string {
 	state := "running"
-	if isClosed(p.exited) {
-		state = p.cmd.ProcessState.String()
+	if s, ok := p.Exited(); ok {
+		state = s.String()
 	}
 	return fmt.Sprintf("%s (%s)\nstdout:\n%s\nstderr:\n%s", p.name(), state, p.Stdout.tail(n), p.Stderr.tail(n))
 }
@@ -272,6 +272,14 @@ func (p *Proc) Signal(t testing.TB, sig syscall.Signal) {
 	if err := p.cmd.Process.Signal(sig); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Exited reports whether the program has ended, and how, without waiting.
+func (p *Proc) Exited() (*os.ProcessState, bool) {
+	if isClosed(p.exited) {
+		return p.cmd.ProcessState, true
+	}
+	return nil, false
 }
 
 // Wait waits up to within for the program to end and returns its state.

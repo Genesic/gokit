@@ -152,6 +152,9 @@ func TestStartWaitsReady(t *testing.T) {
 	if code := ping(port); code != 200 {
 		t.Errorf("ping right after Start = %d", code)
 	}
+	if state, ok := p.Exited(); ok {
+		t.Errorf("Exited while it runs = %v, true", state)
+	}
 	p.Stdout.Wait(t, "serving", time.Second, func(s string) bool { return s == "serving" })
 	p.Stderr.Wait(t, "on stderr", time.Second, func(s string) bool { return s == "on stderr" })
 }
@@ -321,8 +324,11 @@ func TestWaitAfterEnd(t *testing.T) {
 		t.Errorf("after %s: %q", time.Since(start), f.msgs)
 	}
 	// a line written just before the end is still found
-	p := e2ekit.Start(t, e2ekit.Cmd{Path: prog, Env: []string{"PROG=exit"}})
+	p := e2ekit.Start(t, e2ekit.Cmd{Path: prog, Env: []string{"PROG=exit", "EXIT_CODE=3"}})
 	p.Wait(t, 5*time.Second)
+	if state, ok := p.Exited(); !ok || state.ExitCode() != 3 {
+		t.Errorf("Exited after Wait = %v, %v", state, ok)
+	}
 	p.Stderr.Wait(t, "err line", time.Second, func(s string) bool { return s == "err line" })
 }
 
