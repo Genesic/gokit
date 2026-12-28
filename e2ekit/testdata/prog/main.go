@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	deploybuild "github.com/Genesic/deploy-tool/buildinfo"
@@ -21,7 +23,7 @@ var tagged = false // true in a -tags e2ekit build
 
 func main() {
 	switch os.Getenv("PROG") {
-	case "serve": // /ping answers 200 after READY_AFTER
+	case "serve": // /ping answers 200 after READY_AFTER; /conns counts open connections
 		after, _ := time.ParseDuration(os.Getenv("READY_AFTER"))
 		ready := time.Now().Add(after)
 		fmt.Println("serving")
@@ -31,7 +33,19 @@ func main() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}
 		})
-		fmt.Fprintln(os.Stderr, http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), nil))
+		var open atomic.Int64 // connections not closed yet
+		http.HandleFunc("/conns", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, open.Load())
+		})
+		srv := &http.Server{Addr: "127.0.0.1:" + os.Getenv("PORT"), ConnState: func(_ net.Conn, s http.ConnState) {
+			switch s {
+			case http.StateNew:
+				open.Add(1)
+			case http.StateClosed, http.StateHijacked:
+				open.Add(-1)
+			}
+		}}
+		fmt.Fprintln(os.Stderr, srv.ListenAndServe())
 		os.Exit(1)
 	case "env": // the environment, sorted
 		env := os.Environ()

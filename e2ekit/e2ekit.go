@@ -224,7 +224,11 @@ func (p *Proc) waitReady(url string, within time.Duration) error {
 	if within <= 0 {
 		within = 30 * time.Second
 	}
-	client := &http.Client{Timeout: time.Second}
+	// Its own connections, each closed after one request, apart from the pool
+	// the test's requests use: probing through that pool left a connection open,
+	// sometimes one that never sent a request, which a server's Shutdown waits
+	// for.
+	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	deadline := time.Now().Add(within)
 	for {
 		if resp, err := client.Get(url); err == nil {

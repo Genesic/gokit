@@ -3,6 +3,7 @@ package e2ekit_test
 import (
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -153,6 +154,27 @@ func TestStartWaitsReady(t *testing.T) {
 	}
 	p.Stdout.Wait(t, "serving", time.Second, func(s string) bool { return s == "serving" })
 	p.Stderr.Wait(t, "on stderr", time.Second, func(s string) bool { return s == "on stderr" })
+}
+
+// Start's probes leave no connection open: a server's Shutdown waits for
+// one that never sent a request.
+func TestStartLeavesNoConnection(t *testing.T) {
+	port := e2ekit.FreePort(t)
+	e2ekit.Start(t, serve(port, "READY_AFTER=200ms"))
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	got := ""
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		resp, err := client.Get("http://127.0.0.1:" + port + "/conns")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if got = string(b); got == "1" { // this request's own
+			return
+		}
+	}
+	t.Errorf("open connections = %s, want 1", got)
 }
 
 // A program that ends before it is ready fails the test at once, not after
