@@ -87,7 +87,7 @@ One flat JSON file of key to text per language, the same keys in each (checked a
 cat, err := i18n.Load(files, "i18n", // i18n/zh-Hant.json, i18n/en.json
 	i18n.Lang{Code: "zh-Hant", Name: "繁體中文", Aliases: []string{"zh-TW", "zh"}}, // the first is the default
 	i18n.Lang{Code: "en", Name: "English"})
-lang := cat.Match(r.PathValue("lang"), cookie, i18n.AcceptLanguage(r.Header.Get("Accept-Language"))...)
+lang := cat.Match(r.PathValue("lang"), cookie, i18n.AcceptLanguage(r.Header.Values("Accept-Language")...)...)
 text, err := cat.T(lang, "title")                                  // in view.Options.Funcs: {"t": cat.T}, then {{t .Lang "title"}}
 body, err := cat.Format(lang, "mail_body", map[string]any{"url": u}) // texts with {{.url}} are text/templates
 ```

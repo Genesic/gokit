@@ -244,7 +244,7 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static *asset
 		if c != nil {
 			cookie = c.Value
 		}
-		return cat.Match(append([]string{r.URL.Query().Get("lang"), cookie}, i18n.AcceptLanguage(r.Header.Get("Accept-Language"))...)...)
+		return cat.Match(append([]string{r.URL.Query().Get("lang"), cookie}, i18n.AcceptLanguage(r.Header.Values("Accept-Language")...)...)...)
 	}
 	mux.HandleFunc("GET /i18n/{key}", func(w http.ResponseWriter, r *http.Request) {
 		lang := langOf(r)

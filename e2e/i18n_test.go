@@ -35,6 +35,16 @@ func TestI18nMatch(t *testing.T) {
 			t.Errorf("lang=%q cookie=%q accept=%q: %s, want %s", c.query, c.cookie, c.accept, got, c.want)
 		}
 	}
+	// a header on several lines is one list; Q is q
+	for _, h := range [][]string{
+		{"Accept-Language", "ja", "Accept-Language", "en"},
+		{"Accept-Language", "zh-TW;q=0.1", "Accept-Language", "en"},
+		{"Accept-Language", "zh-TW;Q=0.1, en"},
+	} {
+		if got := s.get(t, "/i18n/greeting", h...); !strings.HasPrefix(got, "en|") {
+			t.Errorf("%q: %s, want en", h, got)
+		}
+	}
 }
 
 func TestI18nTexts(t *testing.T) {

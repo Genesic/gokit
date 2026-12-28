@@ -5,7 +5,7 @@
 //	cat, err := i18n.Load(files, "i18n", // i18n/zh-Hant.json, i18n/en.json
 //		i18n.Lang{Code: "zh-Hant", Name: "繁體中文", Aliases: []string{"zh-TW", "zh"}}, // the first is the default
 //		i18n.Lang{Code: "en", Name: "English"})
-//	lang := cat.Match(r.PathValue("lang"), cookie, i18n.AcceptLanguage(r.Header.Get("Accept-Language"))...)
+//	lang := cat.Match(r.PathValue("lang"), cookie, i18n.AcceptLanguage(r.Header.Values("Accept-Language")...)...)
 //	text, err := cat.T(lang, "title")                                  // in templates: Funcs{"t": cat.T}, {{t .Lang "title"}}
 //	body, err := cat.Format(lang, "mail_body", map[string]any{"url": u}) // a text with {{.url}}
 package i18n
@@ -159,18 +159,20 @@ func (c *Catalog) Match(tags ...string) string {
 }
 
 // AcceptLanguage returns the tags of an Accept-Language header, most wanted
-// first (by q, then order), leaving out those with q=0.
-func AcceptLanguage(header string) []string {
+// first (by q, then order), leaving out those with q=0. Pass every line of
+// the header (r.Header.Values), as a client may split it; q is read in any
+// case.
+func AcceptLanguage(lines ...string) []string {
 	type tq struct {
 		tag string
 		q   float64
 	}
 	var tqs []tq
-	for part := range strings.SplitSeq(header, ",") {
+	for part := range strings.SplitSeq(strings.Join(lines, ","), ",") {
 		tag, params, _ := strings.Cut(part, ";")
 		tag = strings.TrimSpace(tag)
 		q := 1.0
-		if v, ok := strings.CutPrefix(strings.TrimSpace(params), "q="); ok {
+		if v, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(params)), "q="); ok {
 			var err error
 			if q, err = strconv.ParseFloat(strings.TrimSpace(v), 64); err != nil {
 				continue
