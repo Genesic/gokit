@@ -25,6 +25,7 @@
 //	GET /own/{page}?name=             a page of templates/pages through Execute; on error 500 with the site's own error page
 //	GET /main/{page}?name=            a page of templates/main: pages call base.html, {{ }}
 //	GET /static/...                   static/ with its .js and .css minified, through assets.Handler
+//	GET /files/...                    the same, one route per name of Names; other paths get "our own 404"
 //	GET /pg/...                       pgdb, only with DB_DSN (see withDB)
 //
 // Every route goes through middleware RequestID, AccessLog(info), Recoverer
@@ -70,7 +71,7 @@ var staticFS embed.FS
 
 // newStatic minifies static/ from the embedded files, or STATIC_DIR from disk;
 // ASSETS_BROKEN=1 takes badassets/ instead, which has a JS syntax error.
-func newStatic(cfg config) (http.Handler, error) {
+func newStatic(cfg config) (*assets.Files, error) {
 	min, err := minifyStatic(cfg)
 	if err != nil {
 		return nil, err
@@ -225,9 +226,17 @@ func main() {
 	log.Info("app stopped")
 }
 
-func routes(cfg config, ipOf func(*http.Request) string, vs views, static http.Handler, ids *hashid.Codec, tv *turnstile.Verifier, cat *i18n.Catalog) http.Handler {
+func routes(cfg config, ipOf func(*http.Request) string, vs views, static *assets.Files, ids *hashid.Codec, tv *turnstile.Verifier, cat *i18n.Catalog) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static", static))
+	// /files/ is the same files with the site's own 404 page for the rest.
+	files := http.StripPrefix("/files", static)
+	for name := range static.Names() {
+		mux.Handle("GET /files/"+name, files)
+	}
+	mux.HandleFunc("/files/", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "our own 404", http.StatusNotFound)
+	})
 	type pageData struct{ Name, Lang string }
 	langOf := func(r *http.Request) string { // the path's, then the cookie's, then the browser's
 		c, _ := r.Cookie("lang")

@@ -286,6 +286,14 @@ mux.Handle("GET /static/", http.StripPrefix("/static", static))
 - text gzipped once at startup, to clients that accept gzip, when that is smaller (`Vary: Accept-Encoding`; never for a Range);
 - 404 for directories (symlinked ones too) and missing files. Mount it at `GET /` for root files such as `/favicon.ico`.
 
+A site with its own 404 page registers one route per file instead, so other URLs reach its catch-all:
+
+```go
+for name := range static.Names() { // "favicon.ico", "css/site.css", ..., escaped for the pattern
+	mux.Handle("GET /"+name, static)
+}
+```
+
 Assets served by nginx, minified before deploying (the output directory must not exist nor lie inside the source;
 nothing is left on failure; symlinks are not supported):
 

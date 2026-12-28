@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
+	"iter"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -72,9 +74,33 @@ type served struct {
 	body, gz    []byte // gz is nil when not worth sending
 }
 
-type handler struct {
+// Files is the handler Handler returns.
+type Files struct {
 	files map[string]served
 	cache string
+}
+
+// Names yields the files served, in no order, as paths within fsys such as
+// "css/site.css", each segment escaped as url.PathEscape does: a ServeMux
+// pattern made from one matches that file alone, even one named "{id}" or
+// "a%20b.txt". A site that answers other URLs with its own 404 page
+// registers one route for each, for example
+//
+//	for name := range static.Names() {
+//		mux.Handle("GET /"+name, static)
+//	}
+func (h *Files) Names() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for name := range h.files {
+			segs := strings.Split(name, "/")
+			for i, s := range segs {
+				segs[i] = url.PathEscape(s)
+			}
+			if !yield(strings.Join(segs, "/")) {
+				return
+			}
+		}
+	}
 }
 
 // Handler serves every file of fsys (such as Minify's result) from memory,
@@ -85,8 +111,8 @@ type handler struct {
 // are gzipped once, and sent so to clients that accept gzip when that is
 // smaller. If-None-Match (304), Range, If-Range and HEAD are handled.
 // Directories, symlinked ones included, and missing files are 404s.
-func Handler(fsys fs.FS, opts Options) (http.Handler, error) {
-	h := &handler{files: map[string]served{}, cache: opts.CacheControl}
+func Handler(fsys fs.FS, opts Options) (*Files, error) {
+	h := &Files{files: map[string]served{}, cache: opts.CacheControl}
 	if h.cache == "" {
 		h.cache = "public, max-age=0"
 	}
@@ -145,7 +171,7 @@ func gzipBytes(b []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (h *Files) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f, ok := h.files[strings.TrimPrefix(r.URL.Path, "/")]
 	if !ok {
 		http.NotFound(w, r)

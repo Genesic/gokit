@@ -159,25 +159,6 @@ func TestStaticHeadGzip(t *testing.T) {
 	}
 }
 
-// A symlinked directory in STATIC_DIR is skipped rather than stopping the
-// site.
-func TestStaticSymlinkedDir(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.CopyFS(dir, os.DirFS("site/static")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(dir, "img"), filepath.Join(dir, "linked")); err != nil {
-		t.Fatal(err)
-	}
-	s := start(t, false, "STATIC_DIR="+dir)
-	if resp, _ := s.do(t, "/static/img/logo.svg"); resp.StatusCode != 200 {
-		t.Errorf("logo.svg: %d", resp.StatusCode)
-	}
-	if resp, _ := s.do(t, "/static/linked/logo.svg"); resp.StatusCode != 404 {
-		t.Errorf("through the symlink: %d, want 404", resp.StatusCode)
-	}
-}
-
 // A header sent as several lines, or spelled another way RFC 9110 allows,
 // means the same as its usual form.
 func TestStaticHeaderSpellings(t *testing.T) {
@@ -204,6 +185,47 @@ func TestStaticHeaderSpellings(t *testing.T) {
 		resp, _ := s.do(t, p, c.header...)
 		if gz := resp.Header.Get("Content-Encoding") == "gzip"; resp.StatusCode != c.status || gz != c.gzip {
 			t.Errorf("%s: %d, gzip %v; want %d, gzip %v", c.name, resp.StatusCode, gz, c.status, c.gzip)
+		}
+	}
+}
+
+// A symlinked directory in STATIC_DIR is skipped rather than stopping the
+// site. Routes registered from Names serve each file; every other path under
+// them reaches the site's own 404 page, the symlinked directory's files
+// included.
+func TestStaticNames(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("site/static")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "img"), filepath.Join(dir, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	// names a ServeMux pattern would read as a wildcard or unescape
+	odd := map[string]string{"txt/{page}": "%7Bpage%7D", "txt/a%20b.txt": "a%2520b.txt", "txt/a b.txt": "a%20b.txt"}
+	for name := range odd {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("file "+name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := start(t, false, "STATIC_DIR="+dir)
+	for name, escaped := range odd {
+		if resp, body := s.do(t, "/files/txt/"+escaped); resp.StatusCode != 200 || body != "file "+name {
+			t.Errorf("/files/txt/%s: %d %q", escaped, resp.StatusCode, body)
+		}
+	}
+	if resp, _ := s.do(t, "/static/linked/logo.svg"); resp.StatusCode != 404 {
+		t.Errorf("through the symlink: %d, want 404", resp.StatusCode)
+	}
+	for _, p := range []string{"css/site.css", "js/app.js", "js/vendor.min.js", "img/logo.svg", "img/pixel.avif", "txt/big.txt"} {
+		resp, body := s.do(t, "/files/"+p)
+		if _, want := s.do(t, "/static/"+p); resp.StatusCode != 200 || body != want {
+			t.Errorf("/files/%s: %d, same as /static/: %v", p, resp.StatusCode, body == want)
+		}
+	}
+	for _, p := range []string{"/files/nope.js", "/files/js", "/files/js/", "/files/", "/files/linked/logo.svg", "/files/txt/other"} {
+		if resp, body := s.do(t, p); resp.StatusCode != 404 || !strings.Contains(body, "our own 404") {
+			t.Errorf("%s: %d %q, want our own 404", p, resp.StatusCode, body)
 		}
 	}
 }
