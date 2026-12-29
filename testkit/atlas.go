@@ -18,23 +18,27 @@ import (
 // fails without one: a migration check that skips is no check.
 func Atlas(t testing.TB) string {
 	t.Helper()
+	bin, err := lookAtlas()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func lookAtlas() (string, error) {
 	if bin := os.Getenv("E2E_ATLAS"); bin != "" {
 		if _, err := os.Stat(bin); err != nil {
-			t.Fatalf("testkit: E2E_ATLAS: %v", err)
+			return "", fmt.Errorf("testkit: E2E_ATLAS: %w", err)
 		}
 		// absolute: atlas runs in Migrations.Root, where a relative path
 		// would mean another file
-		abs, err := filepath.Abs(bin)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return abs
+		return filepath.Abs(bin)
 	}
 	bin, err := exec.LookPath("atlas")
 	if err != nil {
-		t.Fatal("testkit: no Atlas binary: set E2E_ATLAS or put atlas on PATH")
+		return "", errors.New("testkit: no Atlas binary: set E2E_ATLAS or put atlas on PATH")
 	}
-	return bin
+	return bin, nil
 }
 
 // Migrations is a site's Atlas setup: an env of its atlas.hcl with
@@ -48,8 +52,7 @@ type Migrations struct {
 // output instead of waiting for go test's timeout.
 const atlasTimeout = 2 * time.Minute
 
-func (m Migrations) atlas(t testing.TB, bin string, args ...string) (string, error) {
-	t.Helper()
+func (m Migrations) atlas(bin string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), atlasTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, append(args, "--env", m.Env)...)
@@ -72,20 +75,33 @@ func (m Migrations) atlas(t testing.TB, bin string, args ...string) (string, err
 // how many it applied.
 func (m Migrations) Apply(t testing.TB, dsn string) int {
 	t.Helper()
-	return m.apply(t, Atlas(t), dsn)
+	n, err := m.ApplyTo(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
-func (m Migrations) apply(t testing.TB, bin, dsn string) int {
-	t.Helper()
-	out, err := m.atlas(t, bin, "migrate", "apply", "--var", "url="+dsn, "--format", "{{ len .Applied }}")
+// ApplyTo is Apply for TestMain, which has no t: no Atlas binary and a failed
+// apply are errors.
+func (m Migrations) ApplyTo(dsn string) (int, error) {
+	bin, err := lookAtlas()
 	if err != nil {
-		t.Fatalf("atlas migrate apply: %v\n%s", err, out)
+		return 0, err
+	}
+	return m.applyTo(bin, dsn)
+}
+
+func (m Migrations) applyTo(bin, dsn string) (int, error) {
+	out, err := m.atlas(bin, "migrate", "apply", "--var", "url="+dsn, "--format", "{{ len .Applied }}")
+	if err != nil {
+		return 0, fmt.Errorf("atlas migrate apply: %w\n%s", err, out)
 	}
 	n, err := strconv.Atoi(out)
 	if err != nil {
-		t.Fatalf("atlas migrate apply: %q", out)
+		return 0, fmt.Errorf("atlas migrate apply: %q", out)
 	}
-	return n
+	return n, nil
 }
 
 var checks atomic.Int64
@@ -107,12 +123,14 @@ func (m Migrations) Check(t testing.TB, pg *Postgres, models string) {
 	db := func(what string) string { return pg.NewDB(t, fmt.Sprintf("testkit_%s_%d", what, n)) }
 	// url is set too, for an atlas.hcl whose var.url has no default
 	dev := db("validate") + "&search_path=public"
-	if out, err := m.atlas(t, bin, "migrate", "validate", "--var", "url="+dev, "--dev-url", dev); err != nil {
+	if out, err := m.atlas(bin, "migrate", "validate", "--var", "url="+dev, "--dev-url", dev); err != nil {
 		t.Errorf("atlas migrate validate: %v\n%s", err, out)
 	}
-	m.apply(t, bin, db("apply"))
+	if _, err := m.applyTo(bin, db("apply")); err != nil {
+		t.Fatal(err)
+	}
 	dev = db("diff") + "&search_path=public"
-	out, err := m.atlas(t, bin, "schema", "diff", "--var", "url="+dev, "--from", "env://migration.dir", "--to", "file://"+filepath.ToSlash(models),
+	out, err := m.atlas(bin, "schema", "diff", "--var", "url="+dev, "--from", "env://migration.dir", "--to", "file://"+filepath.ToSlash(models),
 		"--dev-url", dev, "--format", "{{ sql . }}")
 	if err != nil {
 		t.Errorf("atlas schema diff: %v\n%s", err, out)

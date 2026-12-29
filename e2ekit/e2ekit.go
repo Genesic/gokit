@@ -82,13 +82,22 @@ func Build(out string, o BuildOptions, pkgs ...string) error {
 // FreePort returns a TCP port on 127.0.0.1 that was free a moment ago.
 func FreePort(t testing.TB) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	port, err := PickFreePort()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return port
+}
+
+// PickFreePort is FreePort for TestMain, which has no t.
+func PickFreePort() (string, error) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("e2ekit: %w", err)
+	}
 	defer l.Close()
 	_, port, _ := net.SplitHostPort(l.Addr().String())
-	return port
+	return port, nil
 }
 
 // BaseEnv returns PATH, HOME and TMPDIR from this environment: enough to run

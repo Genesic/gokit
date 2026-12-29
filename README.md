@@ -336,7 +336,7 @@ library.
 bin := t.TempDir()
 err := e2ekit.Build(bin, e2ekit.BuildOptions{Dir: "..", Commit: sha}, "./cmd/web", "./cmd/db-migrate") // in TestMain too; Commit: stamped as deploy-tool does
 r := e2ekit.Run(t, e2ekit.Cmd{Path: bin + "/db-migrate", Env: append(e2ekit.BaseEnv(), "db_dsn="+dsn)}) // r.Code, r.Stdout
-port := e2ekit.FreePort(t)
+port := e2ekit.FreePort(t) // in TestMain: port, err := e2ekit.PickFreePort()
 web := e2ekit.Start(t, e2ekit.Cmd{
 	Path:  bin + "/web",
 	Env:   append(append(e2ekit.BaseEnv(), e2ekit.UnitEnv(t, "../systemd/web.service")...), "port="+port),
@@ -368,6 +368,7 @@ mgURL := mg.NewDB(t, "case1")                                                   
 
 m := testkit.Migrations{Root: "..", Env: "whocall"} // atlas.hcl in .., env "whocall" with url = var.url and its migration dir
 m.Apply(t, dsn)                                     // as a deploy does; returns how many were applied
+// in TestMain: n, err := m.ApplyTo(dsn)
 m.Check(t, pg, modelsSQL)                           // atlas.sum, replay, apply with Env, and the models' DDL (a gorm loader's output) matches
 ```
 

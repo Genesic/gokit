@@ -201,9 +201,15 @@ func TestAtlasMissing(t *testing.T) {
 	if f := run(t, func(f *fakeT) { testkit.Atlas(f) }); !strings.Contains(f.msg(), "no Atlas binary") {
 		t.Errorf("%q", f.msgs)
 	}
+	if _, err := site.ApplyTo("postgres://unused"); err == nil || !strings.Contains(err.Error(), "no Atlas binary") {
+		t.Errorf("ApplyTo = %v", err)
+	}
 	t.Setenv("E2E_ATLAS", filepath.Join(t.TempDir(), "atlas"))
 	if f := run(t, func(f *fakeT) { testkit.Atlas(f) }); !strings.Contains(f.msg(), "E2E_ATLAS") {
 		t.Errorf("%q", f.msgs)
+	}
+	if _, err := site.ApplyTo("postgres://unused"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ApplyTo with a missing E2E_ATLAS = %v", err)
 	}
 }
 
@@ -221,14 +227,22 @@ func TestAtlasFromEnv(t *testing.T) {
 
 var site = testkit.Migrations{Root: "testdata", Env: "test"}
 
+// ApplyTo, for TestMain, returns a failed apply as an error.
+func TestApplyToFails(t *testing.T) {
+	t.Parallel()
+	if n, err := site.ApplyTo("postgres://postgres@127.0.0.1:1/none?sslmode=disable"); err == nil || !strings.Contains(err.Error(), "atlas migrate apply") {
+		t.Errorf("apply where no database listens: %d %v", n, err)
+	}
+}
+
 func TestApply(t *testing.T) {
 	t.Parallel()
 	dsn := pg.NewDB(t, "kit_apply")
 	if n := site.Apply(t, dsn); n != 2 {
 		t.Errorf("first apply: %d", n)
 	}
-	if n := site.Apply(t, dsn); n != 0 {
-		t.Errorf("second apply: %d", n)
+	if n, err := site.ApplyTo(dsn); n != 0 || err != nil { // ApplyTo, for TestMain, too
+		t.Errorf("second apply: %d %v", n, err)
 	}
 	var col string
 	if err := open(t, dsn).QueryRow("SELECT column_name FROM information_schema.columns WHERE table_name = 'items' AND column_name = 'note'").Scan(&col); err != nil {

@@ -4,11 +4,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -428,4 +430,17 @@ func TestParseRecords(t *testing.T) {
 	if rs := e2ekit.ParseRecords("a\n\nb"); len(rs) != 3 || rs[1].Str("raw") != "" {
 		t.Errorf("blank line: %v", rs)
 	}
+}
+
+// PickFreePort, for TestMain, gives a port that can be listened on.
+func TestPickFreePort(t *testing.T) {
+	port, err := e2ekit.PickFreePort()
+	if n, _ := strconv.Atoi(port); err != nil || n <= 0 {
+		t.Fatalf("PickFreePort = %q, %v", port, err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatalf("port %s: %v", port, err)
+	}
+	l.Close()
 }
