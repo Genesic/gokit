@@ -340,6 +340,21 @@ func TestPGConnectErrors(t *testing.T) {
 		"bad port":          {"postgres://postgres:LEAKED-e2e@127.0.0.1:abc/postgres", "does not parse"},
 		"blank DSN":         {"  ", "DSN is empty"},
 		"space in password": {"host=127.0.0.1 user=postgres password=Secret LEAKED-e2e", "does not parse"},
+		// Mistyped DSNs that put the password where pgx's own error would
+		// show it (user, host, database, option): Open must print none of it.
+		"missing @":                    {"postgres://postgres:LEAKED-e2e127.0.0.1:5432/postgres", "does not parse"},
+		"missing :":                    {"postgres://postgresLEAKED-e2e@" + closed + "/postgres?sslmode=disable", "connection refused"},
+		"missing : and @":              {"postgres://postgresLEAKED-e2e.invalid/postgres", "host lookup failed"},
+		"user and password swapped":    {"postgres://LEAKED-e2e:postgres@" + closed + "/postgres?sslmode=disable", "connection refused"},
+		"password as host":             {"postgres://postgres:127.0.0.1@LEAKED-e2e.invalid:5432/postgres", "host lookup failed"},
+		"password as database":         {"postgres://postgres:postgres@" + closed + "/LEAKED-e2e?sslmode=disable", "connection refused"},
+		"password as option":           {"postgres://postgres:postgres@" + closed + "/postgres?sslmode=disable&TimeZone=LEAKED-e2e", "connection refused"},
+		"slash in password":            {"postgres://postgres:LEAKED/e2e@127.0.0.1:5432/postgres", "does not parse"},
+		"digits and slash in password": {"postgres://postgres:1/LEAKED-e2e@" + closed + "/postgres?sslmode=disable", "host lookup failed"}, // host "postgres", port 1
+		"@ and slash in password":      {"postgres://postgres:p@" + closed + "/LEAKED-e2e@" + closed + "/postgres?sslmode=disable", "connection refused"},
+		"% in password":                {"postgres://postgres:LEAKED%zz@127.0.0.1:5432/postgres", "does not parse"},
+		"MySQL style":                  {"postgres:LEAKED-e2e@tcp(127.0.0.1:3306)/postgres", "does not parse"},
+		"keyword without value":        {"host=127.0.0.1 password=LEAKED-e2e port", "does not parse"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

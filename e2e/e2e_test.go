@@ -678,3 +678,35 @@ func TestRequestIDTransport(t *testing.T) {
 		t.Errorf("ID seen by the called service = %q, want this request's %q", got, id)
 	}
 }
+
+// A connection idle past 60s (nginx's upstream keepalive_timeout) is still
+// open: the server keeps it longer than its clients do.
+func TestIdleConnectionKept(t *testing.T) {
+	t.Parallel()
+	s := start(t, false)
+	conn, err := net.Dial("tcp", s.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	br := bufio.NewReader(conn)
+	get := func() error {
+		if _, err := io.WriteString(conn, "GET /version HTTP/1.1\r\nHost: e2e\r\n\r\n"); err != nil {
+			return err
+		}
+		resp, err := http.ReadResponse(br, nil)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		_, err = io.Copy(io.Discard, resp.Body)
+		return err
+	}
+	if err := get(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(65 * time.Second)
+	if err := get(); err != nil {
+		t.Fatalf("second request on the connection after 65s idle: %v", err)
+	}
+}

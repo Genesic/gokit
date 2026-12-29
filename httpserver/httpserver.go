@@ -17,11 +17,17 @@ import (
 
 // Timeouts Serve sets on an http.Server whose field is zero. A negative field
 // means no timeout, as in net/http.
+//
+// IdleTimeout must be longer than a client keeps an idle connection, or the
+// client can send a request on a connection the server is just closing, and
+// Go's client does not retry a POST or PUT on it. The default outlasts Go's
+// own client (90s) and nginx's upstream keepalive_timeout (60s); behind a
+// load balancer set more than its timeout (GCP's is 600s, so 620s).
 const (
 	DefaultReadHeaderTimeout = 5 * time.Second
 	DefaultReadTimeout       = 15 * time.Second
 	DefaultWriteTimeout      = 30 * time.Second
-	DefaultIdleTimeout       = 60 * time.Second
+	DefaultIdleTimeout       = 120 * time.Second
 )
 
 // ShutdownTimeout is how long requests in flight get to finish after ctx is

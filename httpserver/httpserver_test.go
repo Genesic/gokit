@@ -140,3 +140,10 @@ func TestDefaults(t *testing.T) {
 		t.Fatalf("timeouts = %v %v %v %v", srv.ReadHeaderTimeout, srv.ReadTimeout, srv.WriteTimeout, srv.IdleTimeout)
 	}
 }
+
+func TestIdleTimeoutOutlastsGoClient(t *testing.T) {
+	client := http.DefaultTransport.(*http.Transport).IdleConnTimeout
+	if DefaultIdleTimeout <= client {
+		t.Fatalf("DefaultIdleTimeout = %v, want more than the Go client's IdleConnTimeout %v", DefaultIdleTimeout, client)
+	}
+}

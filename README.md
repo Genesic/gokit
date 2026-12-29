@@ -182,7 +182,8 @@ ip := res.From(r)
 ## httpserver
 
 `ListenAndServe(ctx, addr, handler)` serves until ctx is cancelled, then shuts down gracefully (requests in flight
-get `ShutdownTimeout`, 10s). Default timeouts: ReadHeader 5s, Read 15s, Write 30s, Idle 60s. `Serve(ctx, srv, ln)`
+get `ShutdownTimeout`, 10s). Default timeouts: ReadHeader 5s, Read 15s, Write 30s, Idle 120s; behind a load balancer set
+`IdleTimeout` above its own (GCP: 600s, so 620s). `Serve(ctx, srv, ln)`
 takes your own `*http.Server` for other settings. A nil `ErrorLog` becomes ctx's logger at error level, so
 net/http's own errors (e.g. a superfluous WriteHeader) are not logged at info.
 
