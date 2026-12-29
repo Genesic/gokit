@@ -239,6 +239,16 @@ middleware.NoStore                // Cache-Control: no-store (APIs, admin pages)
 middleware.Headers(http.Header{}) // any fixed headers; set before the handler, which can still change them
 ```
 
+A wrapper of your own that acts on how the handler answered can record it:
+
+```go
+rec := middleware.NewStatusRecorder(w) // passes Flush, Hijack, sendfile and ResponseController on
+next.ServeHTTP(rec, r)
+rec.Status()  // final status; 200 if nothing was written (as net/http sends), 101 after Hijack
+rec.Written() // whether the response started
+rec.Bytes()   // body size
+```
+
 HSTS belongs in nginx, which holds the TLS. For CSRF use the standard library:
 `http.NewCrossOriginProtection().Handler(h)` refuses cross-site writes (forms and uploads included) by Sec-Fetch-Site/Origin.
 

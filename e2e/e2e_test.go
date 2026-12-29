@@ -710,3 +710,54 @@ func TestIdleConnectionKept(t *testing.T) {
 		t.Fatalf("second request on the connection after 65s idle: %v", err)
 	}
 }
+
+// StatusRecorder reports the final status, whether the response started, and
+// the body size, as the client got them.
+func TestStatusRecorder(t *testing.T) {
+	s := start(t, false)
+	for as, want := range map[string]struct {
+		status  int
+		written bool
+		bytes   int
+	}{
+		"teapot": {http.StatusTeapot, true, len("short and stout")},
+		"":       {http.StatusOK, false, 0}, // nothing written: net/http sends 200
+		"hints":  {http.StatusCreated, true, 0},
+	} {
+		resp, _ := s.do(t, "/recorded?as="+as)
+		if resp.StatusCode != want.status {
+			t.Errorf("as=%q: client got %d, want %d", as, resp.StatusCode, want.status)
+		}
+		r := s.out.WaitRecord(t, "recorded as="+as, 5*time.Second, func(r record) bool {
+			return r.Str("msg") == "recorded" && r.Str("request_id") == resp.Header.Get("X-Request-Id")
+		})
+		if r["status"] != float64(want.status) || r["written"] != want.written || r["bytes"] != float64(want.bytes) {
+			t.Errorf("as=%q: recorded %v %v %v, want %+v", as, r["status"], r["written"], r["bytes"], want)
+		}
+	}
+}
+
+// A hijacked connection counts as answered (101): AccessLog logs that, and a
+// panic after it drops the connection instead of writing a 500 on it.
+func TestHijackRecorded(t *testing.T) {
+	s := start(t, false)
+	// The response is the handler's own, without X-Request-Id; a panicked
+	// request is logged at error level, on stderr.
+	for q, out := range map[string]stream{"": s.out, "?panic": s.errOut} {
+		resp, _ := s.do(t, "/hijack"+q)
+		if resp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("/hijack%s = %d, want 101", q, resp.StatusCode)
+		}
+		a := out.WaitRecord(t, "access /hijack"+q, 5*time.Second, func(r record) bool {
+			return r.Str("msg") == "access" && r.Str("path") == "/hijack"
+		})
+		if a["status"] != float64(http.StatusSwitchingProtocols) {
+			t.Errorf("/hijack%s access status = %v, want 101", q, a["status"])
+		}
+	}
+	for _, r := range s.errOut.Records() {
+		if strings.Contains(r.Str("msg"), "hijacked") {
+			t.Errorf("wrote on the hijacked connection: %v", r)
+		}
+	}
+}

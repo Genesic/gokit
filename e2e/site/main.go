@@ -319,6 +319,35 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static *asset
 			panic("upload handler failed")
 		}
 	})
+	// /recorded logs what a StatusRecorder saw the handler send: ?as= picks
+	// the answer (a 418 with a body, nothing at all, or 103 then 201).
+	mux.HandleFunc("GET /recorded", func(w http.ResponseWriter, r *http.Request) {
+		rec := middleware.NewStatusRecorder(w)
+		switch r.URL.Query().Get("as") {
+		case "teapot":
+			rec.WriteHeader(http.StatusTeapot)
+			io.WriteString(rec, "short and stout")
+		case "hints":
+			rec.WriteHeader(http.StatusEarlyHints)
+			rec.WriteHeader(http.StatusCreated)
+		}
+		logging.FromContext(r.Context()).Info("recorded", "status", rec.Status(), "written", rec.Written(), "bytes", rec.Bytes())
+	})
+	// /hijack takes the connection, as a websocket handshake does; ?panic then
+	// panics, which Recoverer must not answer on the hijacked writer.
+	mux.HandleFunc("GET /hijack", func(w http.ResponseWriter, r *http.Request) {
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer conn.Close()
+		rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: e2e\r\n\r\n")
+		rw.Flush()
+		if r.URL.Query().Has("panic") {
+			panic("after hijack")
+		}
+	})
 	// net/http itself logs the second WriteHeader, through Server.ErrorLog.
 	mux.HandleFunc("GET /twice", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

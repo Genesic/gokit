@@ -215,8 +215,8 @@ func TestRecovererPassesAbortHandler(t *testing.T) {
 	t.Fatal("ErrAbortHandler was swallowed")
 }
 
-// http.ResponseController reaches the real writer through statusWriter.
-func TestFlushThroughStatusWriter(t *testing.T) {
+// http.ResponseController reaches the real writer through StatusRecorder.
+func TestFlushThroughStatusRecorder(t *testing.T) {
 	var flushErr error
 	h := AccessLog(slog.LevelInfo, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("part"))
@@ -268,7 +268,7 @@ func TestRecovererAfterResponseStarted(t *testing.T) {
 }
 
 // Code that asserts the optional interfaces still gets them through
-// statusWriter.
+// StatusRecorder.
 func TestOptionalInterfaces(t *testing.T) {
 	var flusher, hijacker, readerFrom bool
 	h := AccessLog(slog.LevelInfo, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -128,12 +128,12 @@ func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Hand
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
-			sw := &statusWriter{ResponseWriter: w}
+			rec := NewStatusRecorder(w)
 			aborted := true
 			defer func() {
 				// Also runs while a panic (http.ErrAbortHandler) unwinds.
 				lv := level
-				if aborted || sw.status >= 500 {
+				if aborted || rec.Status() >= 500 {
 					lv = max(lv, slog.LevelError)
 				}
 				log := logging.FromContext(r.Context())
@@ -143,8 +143,8 @@ func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Hand
 				args := []any{
 					"method", r.Method,
 					"path", r.URL.Path,
-					"status", sw.statusOr200(),
-					"bytes", sw.bytes,
+					"status", rec.Status(),
+					"bytes", rec.Bytes(),
 					"duration", time.Since(start).String(),
 					"ip", ipOf(r),
 					"user_agent", r.UserAgent(),
@@ -154,7 +154,7 @@ func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Hand
 				}
 				log.Log(r.Context(), lv, "access", args...)
 			}()
-			next.ServeHTTP(sw, r)
+			next.ServeHTTP(rec, r)
 			aborted = false
 		})
 	}
@@ -174,7 +174,7 @@ func Recoverer(onPanic http.Handler) func(http.Handler) http.Handler {
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			sw := &statusWriter{ResponseWriter: w}
+			rec := NewStatusRecorder(w)
 			defer func() {
 				v := recover()
 				if v == nil {
@@ -185,67 +185,92 @@ func Recoverer(onPanic http.Handler) func(http.Handler) http.Handler {
 				}
 				logging.FromContext(r.Context()).Error("panic",
 					"panic", v, "path", r.URL.Path, "stack", string(debug.Stack()))
-				if sw.status != 0 {
+				if rec.Written() {
 					panic(http.ErrAbortHandler)
 				}
 				onPanic.ServeHTTP(w, r)
 			}()
-			next.ServeHTTP(sw, r)
+			next.ServeHTTP(rec, r)
 		})
 	}
 }
 
-// statusWriter records the status and body size. It passes Flush, Hijack and
-// ReadFrom (sendfile) on to the real writer, and Unwrap lets
+// StatusRecorder wraps a ResponseWriter and records the response's status and
+// body size, for a wrapper that acts on how the handler answered. It passes
+// Flush, Hijack and ReadFrom (sendfile) on to the real writer, and Unwrap lets
 // http.ResponseController reach it too.
-type statusWriter struct {
+//
+//	rec := middleware.NewStatusRecorder(w)
+//	next.ServeHTTP(rec, r)
+//	if rec.Status() != http.StatusOK { ... }
+type StatusRecorder struct {
 	http.ResponseWriter
 	status int
 	bytes  int
 }
 
-func (s *statusWriter) WriteHeader(code int) {
-	if s.status == 0 && code >= 200 { // 1xx (e.g. 103 Early Hints) is not the final status
+// NewStatusRecorder wraps w.
+func NewStatusRecorder(w http.ResponseWriter) *StatusRecorder {
+	return &StatusRecorder{ResponseWriter: w}
+}
+
+// Status is the final status sent: 200 when the handler wrote nothing, as
+// net/http then sends, and 101 after Hijack. A 1xx such as 103 Early Hints
+// written by the handler is not final.
+func (s *StatusRecorder) Status() int {
+	if s.status == 0 {
+		return http.StatusOK
+	}
+	return s.status
+}
+
+// Written reports whether the response has started (its status is sent).
+func (s *StatusRecorder) Written() bool { return s.status != 0 }
+
+// Bytes is how much of the body has been written.
+func (s *StatusRecorder) Bytes() int { return s.bytes }
+
+func (s *StatusRecorder) WriteHeader(code int) {
+	if s.status == 0 && code >= 200 {
 		s.status = code
 	}
 	s.ResponseWriter.WriteHeader(code)
 }
 
-func (s *statusWriter) Write(b []byte) (int, error) {
-	if s.status == 0 {
-		s.status = http.StatusOK
-	}
+func (s *StatusRecorder) Write(b []byte) (int, error) {
+	s.start()
 	n, err := s.ResponseWriter.Write(b)
 	s.bytes += n
 	return n, err
 }
 
-func (s *statusWriter) ReadFrom(src io.Reader) (int64, error) {
-	if s.status == 0 {
-		s.status = http.StatusOK
-	}
+func (s *StatusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	s.start()
 	n, err := io.Copy(s.ResponseWriter, src)
 	s.bytes += int(n)
 	return n, err
 }
 
-func (s *statusWriter) Flush() {
-	if s.status == 0 {
-		s.status = http.StatusOK
-	}
+func (s *StatusRecorder) Flush() {
+	s.start()
 	_ = http.NewResponseController(s.ResponseWriter).Flush()
 }
 
-func (s *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return http.NewResponseController(s.ResponseWriter).Hijack()
+// Hijack hands the connection over; the response then counts as started, with
+// status 101 Switching Protocols (what the handler writes itself is not seen).
+func (s *StatusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(s.ResponseWriter).Hijack()
+	if err == nil && s.status == 0 {
+		s.status = http.StatusSwitchingProtocols
+	}
+	return conn, rw, err
 }
 
-func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+func (s *StatusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
-// statusOr200 is the status sent; net/http sends 200 when nothing was written.
-func (s *statusWriter) statusOr200() int {
+// start notes that writing the body sends a 200 if no status was set.
+func (s *StatusRecorder) start() {
 	if s.status == 0 {
-		return http.StatusOK
+		s.status = http.StatusOK
 	}
-	return s.status
 }
