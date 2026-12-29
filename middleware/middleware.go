@@ -47,6 +47,12 @@ type requestIDKey struct{}
 //
 // A client can send its own X-Request-Id. To make the ID nginx's, have nginx
 // always overwrite it: proxy_set_header X-Request-Id $request_id;
+//
+// net/http removes an upload's temporary files only from the request it passed
+// in, so RequestID removes those of a form parsed into its copy. A wrapper
+// inside it that copies the request again (your own r.WithContext, or
+// http.StripPrefix, MaxBytesHandler, TimeoutHandler) must call
+// r.MultipartForm.RemoveAll() itself, or they stay on disk.
 func RequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get(RequestIDHeader)
@@ -56,7 +62,13 @@ func RequestID(next http.Handler) http.Handler {
 		w.Header().Set(RequestIDHeader, id)
 		ctx := context.WithValue(r.Context(), requestIDKey{}, id)
 		ctx = logging.WithContext(ctx, logging.FromContext(ctx).With("request_id", id))
-		next.ServeHTTP(w, r.WithContext(ctx))
+		r2 := r.WithContext(ctx)
+		defer func() {
+			if f := r2.MultipartForm; f != nil && f != r.MultipartForm {
+				f.RemoveAll()
+			}
+		}()
+		next.ServeHTTP(w, r2)
 	})
 }
 
@@ -66,6 +78,29 @@ func RequestIDFrom(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey{}).(string)
 	return id
 }
+
+// RequestIDTransport wraps next (http.DefaultTransport if nil) so a request
+// whose context carries an ID from RequestID sends it as X-Request-Id, for one
+// ID to follow a request into another service that uses RequestID too:
+//
+//	client := &http.Client{Transport: middleware.RequestIDTransport(nil)}
+//	req, err := http.NewRequestWithContext(r.Context(), "GET", url, nil)
+func RequestIDTransport(next http.RoundTripper) http.RoundTripper {
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	return roundTripper(func(req *http.Request) (*http.Response, error) {
+		if id := RequestIDFrom(req.Context()); id != "" {
+			req = req.Clone(req.Context()) // a RoundTripper must not change the request
+			req.Header.Set(RequestIDHeader, id)
+		}
+		return next.RoundTrip(req)
+	})
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func validID(s string) bool {
 	if len(s) == 0 || len(s) > 64 {

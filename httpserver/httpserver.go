@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -44,8 +45,9 @@ func ListenAndServe(ctx context.Context, addr string, handler http.Handler) erro
 
 // Serve runs srv on ln until ctx is cancelled, for a server that needs more
 // than a handler (other timeouts, MaxHeaderBytes, ErrorLog...). It fills in
-// the zero timeouts and sets BaseContext: request contexts carry ctx's values
-// (the logger) but are not cancelled with it, so requests in flight at
+// the zero timeouts, and a nil ErrorLog logs net/http's own errors to ctx's
+// logger at error level. It sets BaseContext: request contexts carry ctx's
+// values (the logger) but are not cancelled with it, so requests in flight at
 // shutdown can finish. On cancel it stops accepting and waits up to
 // ShutdownTimeout. Serve closes ln. It returns nil after a clean shutdown, and
 // the serve or shutdown error otherwise.
@@ -63,6 +65,9 @@ func Serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
 	srv.IdleTimeout = cmp.Or(srv.IdleTimeout, DefaultIdleTimeout)
 
 	log := logging.FromContext(ctx).With("addr", ln.Addr().String())
+	if srv.ErrorLog == nil {
+		srv.ErrorLog = slog.NewLogLogger(log.Handler(), slog.LevelError)
+	}
 	log.Info("http server listening")
 
 	errCh := make(chan error, 1)

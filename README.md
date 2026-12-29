@@ -183,7 +183,8 @@ ip := res.From(r)
 
 `ListenAndServe(ctx, addr, handler)` serves until ctx is cancelled, then shuts down gracefully (requests in flight
 get `ShutdownTimeout`, 10s). Default timeouts: ReadHeader 5s, Read 15s, Write 30s, Idle 60s. `Serve(ctx, srv, ln)`
-takes your own `*http.Server` for other settings.
+takes your own `*http.Server` for other settings. A nil `ErrorLog` becomes ctx's logger at error level, so
+net/http's own errors (e.g. a superfluous WriteHeader) are not logged at info.
 
 ## app
 
@@ -218,6 +219,16 @@ h := middleware.Chain(mux,
 ```
 
 Have nginx overwrite the request ID (`proxy_set_header X-Request-Id $request_id;`), or clients can choose it.
+To follow one ID into another service, call it with a client that sends it on:
+
+```go
+client := &http.Client{Transport: middleware.RequestIDTransport(nil)} // nil = http.DefaultTransport
+req, err := http.NewRequestWithContext(r.Context(), "GET", authURL, nil)  // X-Request-Id: the request's ID
+```
+
+RequestID removes the temporary files of an upload parsed into its copy of the request. A wrapper inside it that
+copies the request again (your own `r.WithContext`, or `http.StripPrefix`, `http.MaxBytesHandler`,
+`http.TimeoutHandler`) leaves them on disk unless it calls `r.MultipartForm.RemoveAll()` itself.
 
 More, each `func(http.Handler) http.Handler`:
 

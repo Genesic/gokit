@@ -39,8 +39,10 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -296,6 +298,51 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static *asset
 	})
 	mux.HandleFunc("GET /ip", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, ipOf(r))
+	})
+	// Reports the file's size and whether it was stored on disk (over 1 KiB);
+	// with ?panic it then panics.
+	mux.HandleFunc("POST /upload", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 10); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		f, hd, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer f.Close()
+		_, onDisk := f.(*os.File)
+		fmt.Fprintf(w, "%d %t", hd.Size, onDisk)
+		if r.URL.Query().Has("panic") { // after the response started: Recoverer aborts it
+			w.(http.Flusher).Flush()
+			panic("upload handler failed")
+		}
+	})
+	// net/http itself logs the second WriteHeader, through Server.ErrorLog.
+	mux.HandleFunc("GET /twice", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(http.StatusTeapot)
+	})
+	// /relay asks this site for /reqid, as a call to another service would.
+	mux.HandleFunc("GET /reqid", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, middleware.RequestIDFrom(r.Context()))
+	})
+	relay := &http.Client{Transport: middleware.RequestIDTransport(nil)}
+	mux.HandleFunc("GET /relay", func(w http.ResponseWriter, r *http.Request) {
+		self := r.Context().Value(http.LocalAddrContextKey).(net.Addr) // not r.Host, which the client chooses
+		req, err := http.NewRequestWithContext(r.Context(), "GET", "http://"+self.String()+"/reqid", nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		resp, err := relay.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		io.Copy(w, resp.Body)
 	})
 	mux.HandleFunc("GET /slow", func(w http.ResponseWriter, r *http.Request) {
 		ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))

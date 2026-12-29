@@ -5,10 +5,12 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
@@ -592,5 +594,87 @@ func TestViewSyntaxErrorAtStartup(t *testing.T) {
 		if f := s.errOut.wait(t, "views"); f.Str("level") != "FATAL" || !strings.Contains(f.Str("err"), want) {
 			t.Errorf("%s: fatal record = %v", file, f)
 		}
+	}
+}
+
+// A file over ParseMultipartForm's memory limit goes to a temporary file, which
+// must be gone after the request even though RequestID passes on a copy of it,
+// and even when the handler panics after the response started.
+func TestUploadTempFileRemoved(t *testing.T) {
+	tmp := t.TempDir()
+	s := start(t, false, "TMPDIR="+tmp)
+	upload := func(query string) (*http.Response, string, error) {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		fw, err := mw.CreateFormFile("file", "big.bin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fw.Write(bytes.Repeat([]byte("x"), 64<<10))
+		mw.Close()
+		req, err := http.NewRequest("POST", "http://"+s.addr+"/upload"+query, &body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return nil, "", err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		return resp, string(b), err
+	}
+	noneLeft := func() {
+		t.Helper()
+		// net/http removes it after the response is sent.
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			left, err := os.ReadDir(tmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(left) == 0 {
+				return
+			} else if time.Now().After(deadline) {
+				t.Fatalf("temporary files left in TMPDIR: %v", left)
+			}
+		}
+	}
+
+	resp, got, err := upload("")
+	if err != nil || resp.StatusCode != http.StatusOK || got != "65536 true" {
+		t.Fatalf("POST /upload = %v %q %v, want 200 \"65536 true\" (stored on disk)", resp, got, err)
+	}
+	noneLeft()
+
+	if _, got, err := upload("?panic"); err == nil || got != "65536 true" {
+		t.Fatalf("POST /upload?panic = %q %v, want the body cut off by the abort", got, err)
+	}
+	noneLeft()
+}
+
+// net/http's own errors reach the site's logger at error level (stderr), not
+// the log package's default at info.
+func TestServerErrorLog(t *testing.T) {
+	s := start(t, false)
+	s.do(t, "/twice")
+	r := s.errOut.WaitRecord(t, "superfluous WriteHeader", 5*time.Second, func(r record) bool {
+		return strings.Contains(r.Str("msg"), "superfluous response.WriteHeader")
+	})
+	if r.Str("level") != "ERROR" || r.Str("addr") != s.addr {
+		t.Errorf("record = %v, want level ERROR and addr %s", r, s.addr)
+	}
+}
+
+// RequestIDTransport sends the request's ID on, so the service called logs
+// the same one, whether it came in with the request or RequestID made it.
+func TestRequestIDTransport(t *testing.T) {
+	s := start(t, false)
+	if _, got := s.do(t, "/relay", "X-Request-Id", "trace-me-7"); got != "trace-me-7" {
+		t.Errorf("ID seen by the called service = %q, want trace-me-7", got)
+	}
+	resp, got := s.do(t, "/relay")
+	if id := resp.Header.Get("X-Request-Id"); got != id {
+		t.Errorf("ID seen by the called service = %q, want this request's %q", got, id)
 	}
 }
