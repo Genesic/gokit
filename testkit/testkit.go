@@ -17,14 +17,19 @@ package testkit
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"testing"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver "pgx"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -32,6 +37,86 @@ import (
 )
 
 const startTimeout = 2 * time.Minute
+
+// loopback publishes every port the container exposes on 127.0.0.1 only.
+// Docker's default is every interface, which would put a database with a
+// known password (test/test) on the network while the tests run. It does so
+// only for a Docker reached over a local socket; elsewhere (DOCKER_HOST
+// over tcp, tests in a container, TESTCONTAINERS_HOST_OVERRIDE) the tests may
+// reach the ports at another address, and it leaves the default.
+func loopback(ctx context.Context) testcontainers.CustomizeRequestOption {
+	return func(req *testcontainers.GenericContainerRequest) error {
+		if len(req.ExposedPorts) == 0 {
+			// testcontainers would publish the image's ports on every interface
+			return errors.New("testkit: a container with no ExposedPorts")
+		}
+		if _, err := exposed(req.ExposedPorts); err != nil {
+			return err
+		}
+		if local, err := localDocker(ctx); err != nil || !local {
+			return err
+		}
+		prev := req.HostConfigModifier
+		req.HostConfigModifier = func(hc *container.HostConfig) {
+			// read at create time: options after this one may still change req
+			if prev != nil {
+				prev(hc)
+			} else {
+				// what testcontainers applies itself when no modifier is set
+				r := req.ContainerRequest
+				hc.AutoRemove, hc.CapAdd, hc.CapDrop, hc.Binds = r.AutoRemove, r.CapAdd, r.CapDrop, r.Binds
+				hc.ExtraHosts, hc.NetworkMode, hc.Resources = r.ExtraHosts, r.NetworkMode, r.Resources
+				hc.Privileged, hc.ShmSize = r.Privileged, r.ShmSize
+			}
+			ports, _ := exposed(req.ExposedPorts) // a bad one fails the create
+			if hc.PortBindings == nil {
+				hc.PortBindings = network.PortMap{}
+			}
+			for _, p := range ports {
+				hc.PortBindings[p] = []network.PortBinding{{HostIP: netip.MustParseAddr("127.0.0.1")}}
+			}
+		}
+		return nil
+	}
+}
+
+func exposed(specs []string) ([]network.Port, error) {
+	var ports []network.Port
+	for _, spec := range specs {
+		pr, err := network.ParsePortRange(spec)
+		if err != nil {
+			return nil, fmt.Errorf("testkit: exposed port %q: %w", spec, err)
+		}
+		ports = slices.AppendSeq(ports, pr.All())
+	}
+	return ports, nil
+}
+
+// localDocker reports whether testcontainers talks to Docker over a local
+// socket and reaches its published ports at localhost; a variable for the
+// tests.
+var localDocker = func(ctx context.Context) (bool, error) {
+	if _, ok := os.LookupEnv("TESTCONTAINERS_HOST_OVERRIDE"); ok {
+		return false, nil
+	}
+	p, err := testcontainers.NewDockerProvider()
+	if err != nil {
+		return false, fmt.Errorf("testkit: %w", err)
+	}
+	defer p.Close()
+	u, err := url.Parse(p.Client().DaemonHost())
+	if err != nil {
+		return false, fmt.Errorf("testkit: %w", err)
+	}
+	if u.Scheme != "unix" && u.Scheme != "npipe" {
+		return false, nil
+	}
+	host, err := p.DaemonHost(ctx) // the gateway when the tests run in a container
+	if err != nil {
+		return false, fmt.Errorf("testkit: %w", err)
+	}
+	return host == "localhost", nil
+}
 
 // Postgres is a running PostgreSQL.
 type Postgres struct {
@@ -48,7 +133,8 @@ func StartPostgres(ctx context.Context, image string) (*Postgres, error) {
 	defer cancel()
 	c, err := tcpostgres.Run(ctx, image,
 		tcpostgres.WithDatabase("test"), tcpostgres.WithUsername("test"), tcpostgres.WithPassword("test"),
-		tcpostgres.BasicWaitStrategies())
+		tcpostgres.BasicWaitStrategies(),
+		loopback(ctx))
 	if err != nil {
 		testcontainers.TerminateContainer(c) // nil-safe; one that started but never got ready
 		return nil, fmt.Errorf("testkit: start %s: %w", image, err)
@@ -127,14 +213,18 @@ type Valkey struct {
 func StartValkey(ctx context.Context, image string) (*Valkey, error) {
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
-	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+	req := testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image:        image,
 			ExposedPorts: []string{"6379/tcp"},
 			WaitingFor:   wait.ForLog("Ready to accept connections"),
 		},
 		Started: true,
-	})
+	}
+	if err := loopback(ctx)(&req); err != nil {
+		return nil, err
+	}
+	c, err := testcontainers.GenericContainer(ctx, req)
 	if err != nil {
 		testcontainers.TerminateContainer(c) // nil-safe
 		return nil, fmt.Errorf("testkit: start %s: %w", image, err)

@@ -31,7 +31,7 @@ type Mongo struct {
 func StartMongo(ctx context.Context, image string) (*Mongo, error) {
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
-	c, err := tcmongo.Run(ctx, image)
+	c, err := tcmongo.Run(ctx, image, loopback(ctx))
 	if err != nil {
 		testcontainers.TerminateContainer(c) // nil-safe; one that started but never got ready
 		return nil, fmt.Errorf("testkit: start %s: %w", image, err)

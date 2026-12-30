@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -91,6 +92,48 @@ func run(t *testing.T, fn func(f *fakeT)) *fakeT {
 	return f
 }
 
+// loopbackOnly checks that the port of hostport, or of a URL with one,
+// answers on 127.0.0.1 and on no other address of this machine, when the
+// tests reach it at a loopback address (a local Docker).
+func loopbackOnly(t *testing.T, hostport string) {
+	t.Helper()
+	if u, err := url.Parse(hostport); err == nil && u.Host != "" {
+		hostport = u.Host
+	}
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ip, err := netip.ParseAddr(host); host != "localhost" && (err != nil || !ip.IsLoopback()) {
+		t.Logf("published at %s, not loopback: nothing to check", host)
+		return
+	}
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), 5*time.Second)
+	if err != nil {
+		t.Fatalf("127.0.0.1:%s: %v", port, err)
+	}
+	c.Close()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	others := 0
+	for _, a := range addrs {
+		ip, ok := a.(*net.IPNet)
+		if !ok || ip.IP.IsLoopback() || ip.IP.To4() == nil {
+			continue
+		}
+		others++
+		if c, err := net.DialTimeout("tcp", net.JoinHostPort(ip.IP.String(), port), 2*time.Second); err == nil {
+			c.Close()
+			t.Errorf("port %s answers on %s", port, ip.IP)
+		}
+	}
+	if others == 0 {
+		t.Log("no address but loopback to check from")
+	}
+}
+
 func open(t *testing.T, dsn string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("pgx", dsn)
@@ -107,6 +150,7 @@ func TestPostgres(t *testing.T) {
 	if err := open(t, pg.DSN).QueryRow("SHOW server_version").Scan(&v); err != nil || !strings.HasPrefix(v, "17.12") {
 		t.Errorf("version %q, %v", v, err)
 	}
+	loopbackOnly(t, pg.DSN)
 }
 
 // NewPostgres removes its container when the test ends.
@@ -170,6 +214,7 @@ func TestValkey(t *testing.T) {
 	if line, err := bufio.NewReader(c).ReadString('\n'); line != "+PONG\r\n" {
 		t.Errorf("%q %v", line, err)
 	}
+	loopbackOnly(t, v.Addr)
 }
 
 func TestComposeImage(t *testing.T) {
@@ -383,6 +428,7 @@ func TestAtlasRelative(t *testing.T) {
 func TestMongo(t *testing.T) {
 	t.Parallel()
 	m := testkit.NewMongo(t, testkit.ComposeImage(t, compose, "mongo"))
+	loopbackOnly(t, m.DSN)
 	ctx := context.Background()
 	admin := connect(t, m.DSN)
 	var info bson.M

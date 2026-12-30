@@ -354,7 +354,7 @@ Run e2e tests with `-count=1`: go test cannot see that a program it did not buil
 ## testkit
 
 A module of its own (`go get github.com/Genesic/gokit/testkit`), so its Docker dependencies stay out of gokit:
-throwaway PostgreSQL, MongoDB and Valkey with testcontainers, in the images production runs, and checks of Atlas migrations.
+throwaway PostgreSQL, MongoDB and Valkey with testcontainers, in the images production runs, and checks of Atlas migrations. With a local Docker the database containers listen on 127.0.0.1 only (testcontainers' own reaper, Ryuk, still listens on every interface).
 Needs Docker; the migration checks need Atlas (`E2E_ATLAS` or on PATH) and fail without it. Run with `-count=1`:
 go test cannot see the files Atlas reads.
 
