@@ -356,10 +356,7 @@ Run e2e tests with `-count=1`: go test cannot see that a program it did not buil
 A module of its own (`go get github.com/Genesic/gokit/testkit`), so its Docker dependencies stay out of gokit:
 throwaway PostgreSQL, MongoDB and Valkey with testcontainers, in the images production runs, and checks of Atlas migrations. With a local Docker the database containers listen on 127.0.0.1 only.
 testcontainers' reaper, Ryuk, still listens on every interface while tests run, and it takes commands to remove containers without authentication.
-testkit cannot change that. On a development machine, make Docker publish ports on 127.0.0.1 by default:
-in Docker Desktop, Settings → Docker Engine, add `"ip": "127.0.0.1"` and apply.
-`docker run --rm -d -p 80 nginx` then `docker ps` should show `127.0.0.1:…->80/tcp`.
-This applies to every port published without an IP, docker compose ones included.
+testkit cannot change that, and on Docker Desktop for Mac neither can daemon.json's `"ip"` (tried on 4.99.0).
 Needs Docker; the migration checks need Atlas (`E2E_ATLAS` or on PATH) and fail without it. Run with `-count=1`:
 go test cannot see the files Atlas reads.
 
