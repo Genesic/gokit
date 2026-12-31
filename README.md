@@ -21,6 +21,8 @@ err := envconfig.Load(&cfg, ".env", ".env_local") // host secrets first, dev def
 - Variables already set win over the files; an earlier file wins over a later one. Missing files are skipped,
   unreadable ones are an error. The files' variables stay set in the process.
 - `$` is kept as it is: `$NAME` and `${NAME}` are not expanded (godotenv alone would turn `pa$S1word` into `paword`).
+- In a value without quotes, the first `#` after a space or tab starts a comment: `LOG_LEVEL=info # see #12` is `info`,
+  `LOG_LEVEL= # default` is empty, `X=abc#123` keeps its `#` (godotenv alone reads the first as `info # see`).
 - `ENV_PATH=/path/site.env` loads that file instead, and it must exist.
 - Errors name the file or field but never quote a line or a value (they may hold a password).
 

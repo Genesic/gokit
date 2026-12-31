@@ -103,3 +103,31 @@ func TestFileOptionHidesPath(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestLoadComments(t *testing.T) {
+	for _, tc := range []struct{ file, want string }{
+		{"EC_C=info # see ticket #123\n", "info"},
+		{"EC_C= # use default\n", ""},
+		{"EC_C=info\t# tab\t#2\n", "info"},
+		{"EC_C=abc#123\n", "abc#123"},
+		{"EC_C=#abc\n", "#abc"},
+		{"EC_C=pa$S1word#x # note\n", "pa$S1word#x"},
+		{`EC_C="a # b #c"` + "\n", "a # b #c"},
+		{`EC_C='a # b' # note` + "\n", "a # b"},
+		{"export EC_C: v # yaml\r\nEC_D=d\r\n", "v"},
+		{"# note: \"\nEC_C=x # see #1\n", "x"},
+		{"EC_C=\"one\nEC_D=x # y\"\n", "one\nEC_D=x # y"},
+		{"EC_C=last # no newline", "last"},
+	} {
+		for _, k := range []string{"EC_C", "EC_D"} {
+			t.Setenv(k, "")
+			os.Unsetenv(k)
+		}
+		var c struct {
+			C string `env:"EC_C"`
+		}
+		if err := Load(&c, write(t, t.TempDir(), "f", tc.file)); err != nil || c.C != tc.want {
+			t.Errorf("%q: got %q, err = %v; want %q", tc.file, c.C, err, tc.want)
+		}
+	}
+}

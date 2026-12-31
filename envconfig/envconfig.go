@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"unicode"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/joho/godotenv"
@@ -31,7 +32,8 @@ import (
 // A file that does not exist is skipped; one that cannot be read or parsed is
 // an error. Variables already set win over the files, and an earlier file
 // wins over a later one. The files' variables stay set in the process. A "$"
-// in a file is kept as it is: $NAME and ${NAME} are not expanded.
+// in a file is kept as it is: $NAME and ${NAME} are not expanded. In a value
+// without quotes, the first # after a space or tab starts a comment.
 //
 // If ENV_PATH is set, that file is loaded in place of files and must exist.
 func Load(dst any, files ...string) error {
@@ -66,7 +68,7 @@ func loadFile(path string) error {
 	if bytes.Contains(data, []byte(dollar)) {
 		return fmt.Errorf("envconfig: %s: holds U+E000 (line not shown)", path)
 	}
-	vars, err := godotenv.UnmarshalBytes(bytes.ReplaceAll(data, []byte("$"), []byte(dollar)))
+	vars, err := godotenv.UnmarshalBytes(cutComments(bytes.ReplaceAll(data, []byte("$"), []byte(dollar))))
 	if err != nil {
 		return fmt.Errorf("envconfig: %s: syntax error (line not shown)", path)
 	}
@@ -78,6 +80,74 @@ func loadFile(path string) error {
 		}
 	}
 	return nil
+}
+
+// cutComments removes the comment from each value without quotes. godotenv
+// (v1.5.1) takes the last " #" on the line as the comment's start, so
+// "info # see #1" reads "info # see", and none when the value starts with #,
+// so "= # unset" reads "# unset". It walks the file as godotenv does; on
+// anything godotenv rejects it keeps the rest as it is, for godotenv to report.
+func cutComments(src []byte) []byte {
+	src = bytes.ReplaceAll(src, []byte("\r\n"), []byte("\n"))
+	var out []byte
+	take := func(n int) { out, src = append(out, src[:n]...), src[n:] }
+	for {
+		i := bytes.IndexFunc(src, func(r rune) bool { return !unicode.IsSpace(r) })
+		if i < 0 {
+			break
+		}
+		if src[i] == '#' { // a comment line
+			n := bytes.IndexByte(src[i:], '\n')
+			if n < 0 {
+				break
+			}
+			take(i + n)
+			continue
+		}
+		eq := bytes.IndexAny(src[i:], "=:")
+		if eq < 0 || bytes.IndexByte(src[i:i+eq], '\n') >= 0 {
+			break
+		}
+		take(i + eq + 1)
+		v := bytes.TrimLeftFunc(src, isSpace)
+		if len(v) > 0 && (v[0] == '"' || v[0] == '\'') {
+			end := -1
+			for j := 1; j < len(v); j++ {
+				if v[j] == v[0] && v[j-1] != '\\' {
+					end = j
+					break
+				}
+			}
+			if end < 0 {
+				break
+			}
+			take(len(src) - len(v) + end + 1)
+			continue
+		}
+		eol := bytes.IndexAny(src, "\r\n")
+		if eol < 0 {
+			eol = len(src)
+		}
+		line, prev := src[:eol], rune(0)
+		for j, r := range string(line) {
+			if r == '#' && isSpace(prev) {
+				line = line[:j]
+				break
+			}
+			prev = r
+		}
+		out, src = append(out, bytes.TrimRightFunc(line, isSpace)...), src[eol:]
+	}
+	return append(out, src...)
+}
+
+// isSpace is godotenv's: white space other than a line break.
+func isSpace(r rune) bool {
+	switch r {
+	case '\t', '\v', '\f', '\r', ' ', 0x85, 0xA0:
+		return true
+	}
+	return false
 }
 
 // parse runs env.Parse, keeping only errors known not to quote a value.
