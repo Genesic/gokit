@@ -384,6 +384,27 @@ func TestPGConnectErrors(t *testing.T) {
 	})
 }
 
+// A negative DB_* setting stops the start: database/sql would take a negative
+// pool size or idle time as no limit.
+func TestPGNegativeConfig(t *testing.T) {
+	t.Parallel()
+	// Open checks the settings before it connects: port 1 is never dialled.
+	dsn := "DB_DSN=postgres://postgres:pw@127.0.0.1:1/postgres?sslmode=disable"
+	for env, field := range map[string]string{
+		"DB_MAX_OPEN_CONNS=-1":   "MaxOpenConns",
+		"DB_MAX_IDLE_TIME=-1s":   "MaxIdleTime",
+		"DB_CONNECT_TIMEOUT=-1s": "ConnectTimeout",
+		"DB_SLOW_THRESHOLD=-1s":  "SlowThreshold",
+	} {
+		t.Run(field, func(t *testing.T) {
+			t.Parallel()
+			if _, f := startFails(t, "", "db", dsn, env); f.Str("err") != "pgdb: "+field+" is negative" {
+				t.Errorf("err = %q", f.Str("err"))
+			}
+		})
+	}
+}
+
 // silentLocalhost listens on 127.0.0.1 and ::1 on one port, accepting
 // connections and never answering, like a database that hangs. It returns
 // the port: "localhost" makes pgx try both addresses, TLS and plain on each.

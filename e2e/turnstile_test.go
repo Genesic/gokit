@@ -246,6 +246,10 @@ func TestTurnstileEndpointNotFromEnv(t *testing.T) {
 
 func TestTurnstileConfig(t *testing.T) {
 	startFails(t, "", "turnstile", "TURNSTILE_SECRET="+realSec) // no hostnames
+	if _, rec := startFails(t, "", "turnstile", "TURNSTILE_SITE_KEY="+realKey, "TURNSTILE_SECRET="+realSec,
+		"TURNSTILE_HOSTNAMES=site.example", "TURNSTILE_TIMEOUT=-1s"); rec.Str("err") != "turnstile: Timeout is negative" {
+		t.Errorf("negative timeout: %v", rec)
+	}
 	if resp, _ := start(t, false).post(t, "/turnstile", url.Values{"token": {"x"}}); resp.StatusCode != 404 {
 		t.Errorf("turnstile off: %d, want 404", resp.StatusCode)
 	}

@@ -36,7 +36,7 @@ const (
 //
 //	DB pgdb.Config `envPrefix:"DB_"` // DB_DSN, DB_MAX_OPEN_CONNS...
 //
-// Zero fields take the defaults above.
+// Zero fields take the defaults above; Open rejects negative ones.
 type Config struct {
 	// DSN is a PostgreSQL URL (postgres://user:password@host:5432/db) or
 	// key=value string. A password with characters other than letters,
@@ -78,6 +78,9 @@ func Open(ctx context.Context, cfg Config) (*gorm.DB, error) {
 		// pgx would connect with its defaults: PGHOST, a local server, the
 		// OS user.
 		return nil, errors.New("pgdb: DSN is empty")
+	}
+	if err := negative(cfg); err != nil {
+		return nil, err
 	}
 	pc, err := pgx.ParseConfig(cfg.DSN)
 	if err != nil {
@@ -124,6 +127,25 @@ func Open(ctx context.Context, cfg Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("pgdb: %w", err)
 	}
 	return db, nil
+}
+
+// negative reports the first field below zero. cmp.Or replaces only zero,
+// and database/sql takes a negative pool size or idle time as no limit.
+func negative(cfg Config) error {
+	for _, f := range []struct {
+		name string
+		v    int64
+	}{
+		{"MaxOpenConns", int64(cfg.MaxOpenConns)},
+		{"MaxIdleTime", int64(cfg.MaxIdleTime)},
+		{"ConnectTimeout", int64(cfg.ConnectTimeout)},
+		{"SlowThreshold", int64(cfg.SlowThreshold)},
+	} {
+		if f.v < 0 {
+			return fmt.Errorf("pgdb: %s is negative", f.name)
+		}
+	}
+	return nil
 }
 
 // pingWithin is pgx's check of a pooled connection before reuse (after 1s

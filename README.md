@@ -64,7 +64,7 @@ err = tv.Verify(r.Context(), r.PostFormValue("cf-turnstile-response"), clientIP,
 ```
 
 It passes only on HTTP 200 with success, an allowed hostname and the expected action. It follows no redirects, waits
-5 s (Config.Timeout), reads at most 64 KB, and takes the answer only as exactly one JSON object with each field once.
+5 s (Config.Timeout; New refuses a negative one), reads at most 64 KB, and takes the answer only as exactly one JSON object with each field once.
 Cloudflare being down means no one passes: turn the check off by config during an outage.
 
 ## sitemap
@@ -166,6 +166,8 @@ db.WithContext(r.Context()).First(&user, id) // its log records carry the reques
 - The pool keeps `MaxOpenConns` connections open when idle, each for up to `MaxIdleTime`: shorter than the 10 minutes
   after which GCP's firewall drops an idle connection silently. Single writes are not wrapped in a transaction.
 - `SimpleProtocol` turns off server-side prepared statements, for queries whose text changes every time.
+- A zero setting takes the default; a negative one fails Open (`pgdb: MaxOpenConns is negative`), since database/sql
+  would take a negative pool size or idle time as no limit.
 
 ## clientip
 

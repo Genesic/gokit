@@ -51,7 +51,7 @@ type Config struct {
 	// AllowTestKey lets Cloudflare's always-pass test keys through New. With
 	// one, the action is not checked (test keys answer with none).
 	AllowTestKey bool          `env:"ALLOW_TEST_KEY"`
-	Timeout      time.Duration `env:"TIMEOUT"` // how long Verify waits for siteverify; default 5s
+	Timeout      time.Duration `env:"TIMEOUT"` // how long Verify waits for siteverify; default 5s, not negative
 	// Endpoint is siteverify's URL, default Cloudflare's. Only tests set it,
 	// in code: no env tag, so no setting left over can send the secret
 	// elsewhere and take any answer.
@@ -74,9 +74,9 @@ type Verifier struct {
 	client           *http.Client
 }
 
-// New returns a Verifier. It refuses a missing secret, no hostnames, and a
-// Cloudflare test key unless AllowTestKey is set, so a test key cannot reach
-// production by mistake. Errors never show the secret.
+// New returns a Verifier. It refuses a missing secret, no hostnames, a
+// negative Timeout, and a Cloudflare test key unless AllowTestKey is set, so
+// a test key cannot reach production by mistake. Errors never show the secret.
 func New(cfg Config) (*Verifier, error) {
 	if cfg.Secret == "" {
 		return nil, errors.New("turnstile: empty secret")
@@ -93,6 +93,10 @@ func New(cfg Config) (*Verifier, error) {
 	testKey := cfg.UsesTestKey()
 	if testKey && !cfg.AllowTestKey {
 		return nil, errors.New("turnstile: a test key is configured but AllowTestKey is not set")
+	}
+	if cfg.Timeout < 0 {
+		// http.Client takes a negative Timeout as no limit.
+		return nil, errors.New("turnstile: Timeout is negative")
 	}
 	return &Verifier{
 		secret:   cfg.Secret,
