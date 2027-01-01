@@ -370,6 +370,43 @@ func TestRequestIDAndAccessLog(t *testing.T) {
 	}
 }
 
+// A 503 the handler marks with Expected(503) is logged at the access level,
+// on stdout. Any other 5xx is an error: an unmarked 503, a 500 after a mark
+// for 503, and the 500 of a panic after a mark for 500.
+func TestAccessLogExpected(t *testing.T) {
+	s := start(t, false)
+	resp, _ := s.do(t, "/busy?expected=503")
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("/busy?expected=503 = %d, want 503", resp.StatusCode)
+	}
+	id := resp.Header.Get("X-Request-Id")
+	if a := s.out.wait(t, "access"); a.Str("request_id") != id || a["status"] != float64(503) || a.Str("level") != "INFO" {
+		t.Errorf("access record for the expected 503 = %v", a)
+	}
+	for _, c := range []struct {
+		path   string
+		status int
+	}{
+		{"/busy", 503},
+		{"/busy?expected=503&code=500", 500},
+		{"/busy?expected=500&panic", 500},
+	} {
+		resp, _ := s.do(t, c.path)
+		if resp.StatusCode != c.status {
+			t.Fatalf("%s = %d, want %d", c.path, resp.StatusCode, c.status)
+		}
+		rid := resp.Header.Get("X-Request-Id")
+		s.errOut.WaitRecord(t, "ERROR access for "+c.path, 5*time.Second, func(r record) bool {
+			return r.Str("msg") == "access" && r.Str("request_id") == rid && r["status"] == float64(c.status) && r.Str("level") == "ERROR"
+		})
+	}
+	for _, r := range s.errOut.Records() {
+		if r.Str("request_id") == id {
+			t.Errorf("expected 503 logged on stderr: %v", r)
+		}
+	}
+}
+
 // A panicking handler answers 500, is logged with its request ID and stack,
 // and the site keeps serving.
 func TestPanicRecovered(t *testing.T) {

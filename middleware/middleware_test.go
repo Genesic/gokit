@@ -164,6 +164,23 @@ func TestAccessLogLevels(t *testing.T) {
 	}
 }
 
+func TestAccessLogExpected(t *testing.T) {
+	h := AccessLog(slog.LevelInfo, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Expected(r, http.StatusServiceUnavailable)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	var l logs
+	serve(h, &l, slog.LevelInfo, httptest.NewRequest("GET", "/", nil))
+	if r := l.find(t, "access"); r["level"] != "INFO" || r["status"] != float64(503) {
+		t.Fatalf("expected 503 record = %v", r)
+	}
+	if l.err.Len() != 0 {
+		t.Errorf("expected 503 went to stderr: %s", l.err.String())
+	}
+	// Without AccessLog, Expected does nothing.
+	Expected(httptest.NewRequest("GET", "/", nil), http.StatusServiceUnavailable)
+}
+
 func TestAccessLogNothingWritten(t *testing.T) {
 	h := AccessLog(slog.LevelInfo, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	var l logs

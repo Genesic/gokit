@@ -8,6 +8,7 @@
 //	GET /slow?ms= answers "ok" after ms milliseconds
 //	GET /log      logs one info and one error record
 //	GET /panic    panics
+//	GET /busy?[expected=][&code=][&panic]  code (503) with Retry-After; expected: the status passed to middleware.Expected; panic: then panics
 //	GET /partial-panic  sends part of a response, then panics
 //	GET /stream?ms=     sends "first", flushes, waits ms milliseconds, sends "second"
 //	GET /version  buildinfo.Commit and buildinfo.Version
@@ -383,6 +384,20 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static *asset
 		l.Info("hello", "path", r.URL.Path)
 		l.Error("oops", "err", "boom")
 		fmt.Fprint(w, "ok")
+	})
+	mux.HandleFunc("GET /busy", func(w http.ResponseWriter, r *http.Request) {
+		if c, err := strconv.Atoi(r.URL.Query().Get("expected")); err == nil {
+			middleware.Expected(r, c)
+		}
+		if r.URL.Query().Has("panic") {
+			panic("after Expected")
+		}
+		w.Header().Set("Retry-After", "60")
+		code, err := strconv.Atoi(r.URL.Query().Get("code"))
+		if err != nil {
+			code = http.StatusServiceUnavailable
+		}
+		http.Error(w, "busy", code)
 	})
 	mux.HandleFunc("GET /panic", func(w http.ResponseWriter, r *http.Request) {
 		panic("boom")

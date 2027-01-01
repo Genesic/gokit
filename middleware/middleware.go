@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"github.com/Genesic/gokit/clientip"
@@ -49,8 +50,8 @@ type requestIDKey struct{}
 // always overwrite it: proxy_set_header X-Request-Id $request_id;
 //
 // net/http removes an upload's temporary files only from the request it passed
-// in, so RequestID removes those of a form parsed into its copy. A wrapper
-// inside it that copies the request again (your own r.WithContext, or
+// in, so RequestID (and AccessLog) removes those of a form parsed into its copy.
+// A wrapper inside it that copies the request again (your own r.WithContext, or
 // http.StripPrefix, MaxBytesHandler, TimeoutHandler) must call
 // r.MultipartForm.RemoveAll() itself, or they stay on disk.
 func RequestID(next http.Handler) http.Handler {
@@ -62,14 +63,20 @@ func RequestID(next http.Handler) http.Handler {
 		w.Header().Set(RequestIDHeader, id)
 		ctx := context.WithValue(r.Context(), requestIDKey{}, id)
 		ctx = logging.WithContext(ctx, logging.FromContext(ctx).With("request_id", id))
-		r2 := r.WithContext(ctx)
-		defer func() {
-			if f := r2.MultipartForm; f != nil && f != r.MultipartForm {
-				f.RemoveAll()
-			}
-		}()
-		next.ServeHTTP(w, r2)
+		serveWith(next, w, r, ctx)
 	})
+}
+
+// serveWith passes next a copy of r with ctx, and removes the temporary files
+// of an upload parsed into the copy (see RequestID).
+func serveWith(next http.Handler, w http.ResponseWriter, r *http.Request, ctx context.Context) {
+	r2 := r.WithContext(ctx)
+	defer func() {
+		if f := r2.MultipartForm; f != nil && f != r.MultipartForm {
+			f.RemoveAll()
+		}
+	}()
+	next.ServeHTTP(w, r2)
 }
 
 // RequestIDFrom returns the ID RequestID gave the request, or "", e.g. to show
@@ -120,7 +127,8 @@ func validID(s string) bool {
 // hold tokens), status, bytes, duration, ip and user_agent. ipOf gives the ip,
 // and should be what the handlers use (a clientip.Resolver's From); nil means
 // clientip.From. Sites behind nginx, which keeps its own access log, can pass
-// slog.LevelDebug to log only failures in production.
+// slog.LevelDebug to log only failures in production. A handler that answers
+// 5xx on purpose calls Expected, and its record keeps level.
 func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Handler) http.Handler {
 	if ipOf == nil {
 		ipOf = clientip.From
@@ -130,10 +138,11 @@ func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Hand
 			start := time.Now()
 			rec := NewStatusRecorder(w)
 			aborted := true
+			var expected atomic.Int32
 			defer func() {
 				// Also runs while a panic (http.ErrAbortHandler) unwinds.
 				lv := level
-				if aborted || rec.Status() >= 500 {
+				if aborted || rec.Status() >= 500 && rec.Status() != int(expected.Load()) {
 					lv = max(lv, slog.LevelError)
 				}
 				log := logging.FromContext(r.Context())
@@ -154,9 +163,24 @@ func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Hand
 				}
 				log.Log(r.Context(), lv, "access", args...)
 			}()
-			next.ServeHTTP(rec, r)
+			serveWith(next, rec, r, context.WithValue(r.Context(), expectedKey{}, &expected))
 			aborted = false
 		})
+	}
+}
+
+type expectedKey struct{}
+
+// Expected tells AccessLog that if r is answered with status code, that is
+// deliberate, such as a 503 with Retry-After to turn a client away, so it is
+// logged at AccessLog's level and not as an error. Any other 5xx, an aborted
+// request, and a panic after it (Recoverer clears it) are still errors.
+// Without AccessLog it does nothing.
+func Expected(r *http.Request, code int) { setExpected(r, code) }
+
+func setExpected(r *http.Request, code int) {
+	if c, ok := r.Context().Value(expectedKey{}).(*atomic.Int32); ok {
+		c.Store(int32(code))
 	}
 }
 
@@ -188,6 +212,7 @@ func Recoverer(onPanic http.Handler) func(http.Handler) http.Handler {
 				if rec.Written() {
 					panic(http.ErrAbortHandler)
 				}
+				setExpected(r, 0) // the 500 below is not the one Expected meant
 				onPanic.ServeHTTP(w, r)
 			}()
 			next.ServeHTTP(rec, r)

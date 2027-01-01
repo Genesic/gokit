@@ -223,6 +223,10 @@ h := middleware.Chain(mux,
 )
 ```
 
+A handler that answers 5xx on purpose (a 503 with Retry-After to turn a client away) calls
+`middleware.Expected(r, http.StatusServiceUnavailable)`, and AccessLog logs that status at its own level instead
+of error; any other 5xx is still an error.
+
 Have nginx overwrite the request ID (`proxy_set_header X-Request-Id $request_id;`), or clients can choose it.
 To follow one ID into another service, call it with a client that sends it on:
 
@@ -231,7 +235,7 @@ client := &http.Client{Transport: middleware.RequestIDTransport(nil)} // nil = h
 req, err := http.NewRequestWithContext(r.Context(), "GET", authURL, nil)  // X-Request-Id: the request's ID
 ```
 
-RequestID removes the temporary files of an upload parsed into its copy of the request. A wrapper inside it that
+RequestID and AccessLog remove the temporary files of an upload parsed into their copies of the request. A wrapper inside them that
 copies the request again (your own `r.WithContext`, or `http.StripPrefix`, `http.MaxBytesHandler`,
 `http.TimeoutHandler`) leaves them on disk unless it calls `r.MultipartForm.RemoveAll()` itself.
 
