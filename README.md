@@ -241,6 +241,10 @@ A handler that answers 5xx on purpose (a 503 with Retry-After to turn a client a
 `middleware.Expected(r, http.StatusServiceUnavailable)`, and AccessLog logs that status at its own level instead
 of error; any other 5xx is still an error.
 
+The access record leaves out the query. `middleware.AccessLog(level, ipOf, middleware.WithQuery("code", "state"))`
+adds it as `query`, as sent, with the values of the parameters named (case ignored) replaced by `***`, and a pair
+with a `;` or a `%` that does not decode replaced whole.
+
 Have nginx overwrite the request ID (`proxy_set_header X-Request-Id $request_id;`), or clients can choose it.
 To follow one ID into another service, call it with a client that sends it on:
 

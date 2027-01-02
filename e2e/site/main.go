@@ -30,8 +30,8 @@
 //	GET /files/...                    the same, one route per name of Names; other paths get "our own 404"
 //	GET /pg/...                       pgdb, only with DB_DSN (see withDB)
 //
-// Every route goes through middleware RequestID, AccessLog(info), Recoverer
-// and SecurityHeaders.
+// Every route goes through middleware RequestID, AccessLog(info; WithQuery if
+// ACCESS_QUERY is set), Recoverer and SecurityHeaders.
 package main
 
 import (
@@ -160,6 +160,7 @@ type config struct {
 	SiteverifyURL string           `env:"SITEVERIFY_URL"`                                                                         // the fake siteverify, put in Turnstile.Endpoint by code
 	SitemapDir    string           `env:"SITEMAP_DIR"`                                                                            // where POST /sitemap writes
 	I18nBroken    string           `env:"I18N_BROKEN"`                                                                            // load badi18n/<this> instead of i18n
+	AccessQuery   []string         `env:"ACCESS_QUERY"`                                                                           // log the query, with the values of these parameters masked
 	SealKey       string           `env:"SEAL_KEY" envDefault:"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"` // for secret.New; made up
 }
 
@@ -217,8 +218,12 @@ func main() {
 
 	w := &worker{stop: make(chan struct{}), stuck: cfg.WorkerStuck, failAfter: time.Duration(cfg.WorkerFailMS) * time.Millisecond}
 
+	var accessOpts []middleware.AccessOption
+	if cfg.AccessQuery != nil {
+		accessOpts = append(accessOpts, middleware.WithQuery(cfg.AccessQuery...))
+	}
 	h := middleware.Chain(withDB(routes(cfg, ipOf, vs, static, ids, tv, cat), db),
-		middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf), middleware.Recoverer(nil),
+		middleware.RequestID, middleware.AccessLog(slog.LevelInfo, ipOf, accessOpts...), middleware.Recoverer(nil),
 		middleware.SecurityHeaders)
 	err = app.Run(ctx,
 		func(ctx context.Context) error { return httpserver.ListenAndServe(ctx, cfg.Addr, h) },

@@ -19,7 +19,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -124,14 +127,18 @@ func validID(s string) bool {
 
 // AccessLog logs one "access" record per request at level, or at error for a
 // 5xx response or an aborted one: method, path (without the query, which may
-// hold tokens), status, bytes, duration, ip and user_agent. ipOf gives the ip,
+// hold tokens: see WithQuery), status, bytes, duration, ip and user_agent. ipOf gives the ip,
 // and should be what the handlers use (a clientip.Resolver's From); nil means
 // clientip.From. Sites behind nginx, which keeps its own access log, can pass
 // slog.LevelDebug to log only failures in production. A handler that answers
 // 5xx on purpose calls Expected, and its record keeps level.
-func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Handler) http.Handler {
+func AccessLog(level slog.Level, ipOf func(*http.Request) string, opts ...AccessOption) func(http.Handler) http.Handler {
 	if ipOf == nil {
 		ipOf = clientip.From
+	}
+	var o accessOptions
+	for _, opt := range opts {
+		opt(&o)
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -158,6 +165,9 @@ func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Hand
 					"ip", ipOf(r),
 					"user_agent", r.UserAgent(),
 				}
+				if o.query && r.URL.RawQuery != "" {
+					args = append(args, "query", maskQuery(r.URL.RawQuery, o.secret))
+				}
 				if aborted {
 					args = append(args, "aborted", true)
 				}
@@ -167,6 +177,41 @@ func AccessLog(level slog.Level, ipOf func(*http.Request) string) func(http.Hand
 			aborted = false
 		})
 	}
+}
+
+// AccessOption changes what AccessLog logs.
+type AccessOption func(*accessOptions)
+
+type accessOptions struct {
+	query  bool
+	secret []string
+}
+
+// WithQuery adds the query to the access record, as "query", when the URL has
+// one. The value of each parameter secret names (case ignored, the name
+// decoded) becomes ***, as does a whole pair with a ';' or a '%' that does not
+// decode, since it cannot be told apart. The rest is logged as sent, in order:
+// with no names, nothing is masked.
+func WithQuery(secret ...string) AccessOption {
+	return func(o *accessOptions) {
+		o.query = true
+		o.secret = append(o.secret, secret...)
+	}
+}
+
+func maskQuery(raw string, secret []string) string {
+	pairs := strings.Split(raw, "&")
+	for i, p := range pairs {
+		name, value, _ := strings.Cut(p, "=")
+		n, errName := url.QueryUnescape(name)
+		_, errValue := url.QueryUnescape(value)
+		if errName != nil || errValue != nil || strings.Contains(p, ";") {
+			pairs[i] = "***"
+		} else if slices.ContainsFunc(secret, func(s string) bool { return strings.EqualFold(s, n) }) {
+			pairs[i] = name + "=***"
+		}
+	}
+	return strings.Join(pairs, "&")
 }
 
 type expectedKey struct{}

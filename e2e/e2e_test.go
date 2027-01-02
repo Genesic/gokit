@@ -65,6 +65,14 @@ func (s stream) wait(t *testing.T, msg string) record {
 	return s.WaitMsg(t, msg, 5*time.Second)
 }
 
+// access waits for the access record of a request to path.
+func (s stream) access(t *testing.T, path string) record {
+	t.Helper()
+	return s.WaitRecord(t, "access "+path, 5*time.Second, func(r record) bool {
+		return r.Str("msg") == "access" && r.Str("path") == path
+	})
+}
+
 // index is the position of the first record with msg, or -1.
 func (s stream) index(msg string) int {
 	for i, r := range s.Records() {
@@ -491,13 +499,39 @@ func TestStreamingThroughMiddleware(t *testing.T) {
 func TestAccessLogOmitsQuery(t *testing.T) {
 	s := start(t, false)
 	s.get(t, "/log?token=secret123")
-	if a := s.out.wait(t, "access"); a.Str("path") != "/log" {
+	a := s.out.wait(t, "access")
+	if a.Str("path") != "/log" {
 		t.Errorf("access path = %q, want /log", a.Str("path"))
+	}
+	if _, ok := a["query"]; ok {
+		t.Errorf("access has query without WithQuery: %v", a["query"])
 	}
 	for _, r := range append(s.out.Records(), s.errOut.Records()...) {
 		b, _ := json.Marshal(r)
 		if strings.Contains(string(b), "secret123") {
 			t.Errorf("query value logged: %s", b)
+		}
+	}
+}
+
+// WithQuery logs the query as sent, with the values of the secret parameters
+// masked whatever their case or encoding, and a pair that cannot be decoded
+// masked whole. A request without a query has no "query".
+func TestAccessLogWithQuery(t *testing.T) {
+	s := start(t, false, "ACCESS_QUERY=code,state")
+	q := "code=QQ1&lang=tw&Code=QQ2&code=QQ3&STATE=QQ4&c%6Fde=QQ5&x=%zzQQ6&y=1;QQ7&%zz=QQ8&z=a%20b&&flag"
+	s.get(t, "/log?"+q)
+	a := s.out.access(t, "/log")
+	if want := "code=***&lang=tw&Code=***&code=***&STATE=***&c%6Fde=***&***&***&***&z=a%20b&&flag"; a.Str("query") != want {
+		t.Errorf("access query = %q, want %q", a.Str("query"), want)
+	}
+	s.get(t, "/ip")
+	if b := s.out.access(t, "/ip"); b["query"] != nil {
+		t.Errorf("access without a query has query = %v", b["query"])
+	}
+	for _, r := range append(s.out.Records(), s.errOut.Records()...) {
+		if b, _ := json.Marshal(r); strings.Contains(string(b), "QQ") {
+			t.Errorf("secret logged: %s", b)
 		}
 	}
 }
@@ -785,9 +819,7 @@ func TestHijackRecorded(t *testing.T) {
 		if resp.StatusCode != http.StatusSwitchingProtocols {
 			t.Fatalf("/hijack%s = %d, want 101", q, resp.StatusCode)
 		}
-		a := out.WaitRecord(t, "access /hijack"+q, 5*time.Second, func(r record) bool {
-			return r.Str("msg") == "access" && r.Str("path") == "/hijack"
-		})
+		a := out.access(t, "/hijack")
 		if a["status"] != float64(http.StatusSwitchingProtocols) {
 			t.Errorf("/hijack%s access status = %v, want 101", q, a["status"])
 		}
