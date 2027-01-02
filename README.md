@@ -47,8 +47,8 @@ The purpose is authenticated: a token sealed for "session" does not open as "res
 For random tokens use the standard library's `crypto/rand.Text()`; to compare secrets, `crypto/subtle`.
 
 `password` stores passwords as bcrypt hashes: `password.Hash(pw)` (`password.ErrTooLong` past 72 bytes, the most bcrypt
-reads), `password.Compare(hash, pw)`, and `password.IsHash(s)` to tell stored hashes from values a site still has to
-convert. bcrypt is slow on purpose: limit how often a client may try.
+reads), `password.Compare(hash, pw)`, and `password.IsHash(s)` (a whole hash only, so one pasted cut short fails a
+startup check) to tell stored hashes from values a site still has to convert. bcrypt is slow on purpose: limit how often a client may try.
 
 ## turnstile
 

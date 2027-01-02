@@ -6,7 +6,11 @@
 // bcrypt is slow on purpose, so limit how often a client may try.
 package password
 
-import "golang.org/x/crypto/bcrypt"
+import (
+	"strings"
+
+	"golang.org/x/crypto/bcrypt"
+)
 
 // ErrTooLong is returned by Hash for a password over 72 bytes, the most bcrypt
 // reads: refused rather than cut short. (It is bcrypt.ErrPasswordTooLong.)
@@ -25,9 +29,23 @@ func Compare(hash, pw string) bool {
 	return len(pw) <= 72 && bcrypt.CompareHashAndPassword([]byte(hash), []byte(pw)) == nil
 }
 
-// IsHash reports whether s is a bcrypt hash, as when telling stored hashes
-// from older values that a site still has to convert.
+// IsHash reports whether s is a whole bcrypt hash that Compare can check: 60
+// characters (59 in the old $2$ form), none cut off or stray. A site checks one in its settings at
+// startup with it, or tells stored hashes from older values to convert.
 func IsHash(s string) bool {
-	_, err := bcrypt.Cost([]byte(s))
-	return err == nil
+	// $2a$10$ (or the old $2$10$), then 53 characters of salt and hash
+	n := 7
+	if len(s) > 2 && s[2] == '$' {
+		n = 6
+	}
+	if len(s) != n+53 || s[n-1] != '$' {
+		return false
+	}
+	if _, err := bcrypt.Cost([]byte(s)); err != nil {
+		return false
+	}
+	return strings.Trim(s[n:], bcryptBase64) == ""
 }
+
+// bcryptBase64 is the alphabet of bcrypt's salt and hash.
+const bcryptBase64 = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"

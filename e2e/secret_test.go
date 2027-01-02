@@ -107,7 +107,18 @@ func TestPassword(t *testing.T) {
 	if _, got := s.post(t, "/password/check", url.Values{"hash": {"not a hash"}, "pw": {""}}); got != "false" {
 		t.Errorf("bad hash: %s", got)
 	}
-	for v, want := range map[string]string{h: "true", "correct horse": "false", "$2a$10$short": "false", "": "false"} {
+	old := "$2$" + h[4:] // h without its minor version
+	if _, got := s.post(t, "/password/check", url.Values{"hash": {old}, "pw": {"correct horse"}}); got != "true" {
+		t.Fatalf("check $2$ hash = %s, want true", got)
+	}
+	for v, want := range map[string]string{
+		h: "true", "correct horse": "false", "$2a$10$short": "false", "": "false",
+		// What Compare cannot check: cut short, one too many, a stray
+		// character (inside the hash, or as the $ after the cost).
+		h[:59]: "false", h + "x": "false", h[:30] + "!" + h[31:]: "false", h[:6] + "x" + h[7:]: "false",
+		// The old $2$ form, 59 characters, which Compare checks too.
+		old: "true", old[:58]: "false", old + "x": "false", old[:5] + "x" + old[6:]: "false",
+	} {
 		if _, got := s.post(t, "/password/ishash", url.Values{"s": {v}}); got != want {
 			t.Errorf("ishash %q = %s, want %s", v, got, want)
 		}
