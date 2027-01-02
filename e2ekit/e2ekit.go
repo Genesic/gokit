@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -144,6 +145,12 @@ type Cmd struct {
 	Dir  string   // working directory; "" is the test's
 	Env  []string // the whole environment; nil means BaseEnv()
 
+	// Stdin is the program's input; nil is none (/dev/null). An *os.File is
+	// passed as is: to test a program that reads a password from a terminal,
+	// open a pty (e.g. github.com/creack/pty), pass its tty here and write to
+	// the pty side.
+	Stdin io.Reader
+
 	// ExtraFiles are open files the program gets as fds 3, 4, ..., such as a
 	// listening socket to test systemd socket activation.
 	ExtraFiles []*os.File
@@ -164,7 +171,7 @@ const waitDelay = time.Second
 
 func (c Cmd) command(ctx context.Context) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
-	cmd.Dir, cmd.Env, cmd.ExtraFiles = c.Dir, c.Env, c.ExtraFiles
+	cmd.Dir, cmd.Env, cmd.Stdin, cmd.ExtraFiles = c.Dir, c.Env, c.Stdin, c.ExtraFiles
 	if cmd.Env == nil {
 		cmd.Env = BaseEnv()
 	}

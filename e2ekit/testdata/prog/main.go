@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -51,6 +52,14 @@ func main() {
 		env := os.Environ()
 		sort.Strings(env)
 		fmt.Println(strings.Join(env, "\n"))
+	case "stdin": // whether stdin is a device (a pty, /dev/null), then what it read
+		fi, err := os.Stdin.Stat()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		b, _ := io.ReadAll(os.Stdin)
+		fmt.Printf("device=%v read=%q\n", fi.Mode()&os.ModeCharDevice != 0, b)
 	case "json": // log records, a non-JSON line among them
 		fmt.Println(`{"level":"INFO","msg":"start","n":1}`)
 		fmt.Println("plain text")

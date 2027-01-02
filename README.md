@@ -371,6 +371,8 @@ rec = e2ekit.FindMsg(e2ekit.ParseRecords(r.Stderr), "migrated") // r from Run ab
 state, ended := web.Exited() // without waiting; web.Wait(t, within) waits
 ```
 
+`Cmd.Stdin` feeds a program's input; an `*os.File`, such as a pty's tty, is passed as is.
+
 Run e2e tests with `-count=1`: go test cannot see that a program it did not build has changed.
 
 ## testkit

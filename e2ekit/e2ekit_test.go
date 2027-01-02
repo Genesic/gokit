@@ -297,6 +297,24 @@ func TestRun(t *testing.T) {
 	}
 }
 
+// Stdin reaches the program, and an *os.File is passed as is (a device
+// stays one, as a pty would), not copied through a pipe.
+func TestStdin(t *testing.T) {
+	r := e2ekit.Run(t, e2ekit.Cmd{Path: prog, Env: []string{"PROG=stdin"}, Stdin: strings.NewReader("pw\npw\n")})
+	if r.Code != 0 || r.Stdout != "device=false read=\"pw\\npw\\n\"\n" {
+		t.Errorf("reader: %+v", r)
+	}
+	null, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	r = e2ekit.Run(t, e2ekit.Cmd{Path: prog, Env: []string{"PROG=stdin"}, Stdin: null})
+	if r.Code != 0 || r.Stdout != "device=true read=\"\"\n" {
+		t.Errorf("file: %+v", r)
+	}
+}
+
 func TestRunTimeout(t *testing.T) {
 	f := run(t, func(f *fakeT) {
 		e2ekit.Run(f, e2ekit.Cmd{Path: prog, Env: []string{"PROG=sleep"}, Timeout: 300 * time.Millisecond})
