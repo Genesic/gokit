@@ -304,9 +304,10 @@ if err := v.Execute(&buf, "home", data); err != nil { /* log, send the error pag
 ## assets
 
 Minifies the site's own `.js` and `.css` files ([tdewolff/minify](https://github.com/tdewolff/minify); JS is about
-half the size, and a fifth smaller after gzip). `*.min.js` and `*.min.css` are left as they are. A syntax error stops
-startup, naming the file. There are no source maps: errors point at line 1 and a column of the minified file, where
-local names are shortened but strings, property and method names remain.
+half the size, and a fifth smaller after gzip). `*.min.js` and `*.min.css` are left as they are. A syntax error in JS,
+or a bracket, comment or string not closed in CSS, stops startup, naming the file and line. There are no source maps:
+errors point at line 1 and a column of the minified file, where local names are shortened but strings, property and
+method names remain.
 
 Assets served from Go, minified once at startup and served from memory:
 

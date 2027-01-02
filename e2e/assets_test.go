@@ -135,6 +135,66 @@ func TestMinifyCommandSyntaxError(t *testing.T) {
 	}
 }
 
+// A CSS syntax error stops cmd/minify too, naming the file and line. CSS the
+// sites use, and valid nesting, still pass.
+func TestMinifyCommandCSSSyntax(t *testing.T) {
+	run := func(css string) (e2ekit.Result, string) {
+		dir := t.TempDir()
+		src, out := filepath.Join(dir, "src"), filepath.Join(dir, "out")
+		if err := os.Mkdir(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(src, "site.css"), []byte(css), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return minify(t, "-o", out, src), out
+	}
+	for css, want := range map[string]string{ // the line is where the mistake starts
+		"a { color: ":                             `"{" not closed on line 1`,
+		"a{color:red}\nb{\n\n\n":                  `"{" not closed on line 2`,
+		"a{{{{ color:red":                         `"{" not closed`,
+		"a{color:red}} b{color:blue}":             `unexpected "}" on line 1`,
+		"a{b:c}\n/* unterminated\n\n\n":           "comment not closed on line 2",
+		"a{content:\"x\n} b{color:blue}":          "string not closed on its line on line 1",
+		"a{}\nb{content:\"open}":                  "string not closed on line 2",
+		"a{b:rgb(1,2,3}":                          `unexpected "}" on line 1`,
+		"a{}\nb{background:url(x y)}\nc{}\nd{}\n": "bad url() on line 2",
+		"a{}\n.q{content:\"it\\\"":                "string not closed on line 2",
+		"a{}\n@import url(theme.css":              "url( not closed on line 2",
+		"a{}\n@import url(\"theme.css":            "url( not closed on line 2",
+		"a{}\n@import url(\"theme.css)":           "url( not closed on line 2",
+		"a{}\nb{background:url(x\\)":              "url( not closed on line 2",
+	} {
+		if r, _ := run(css); r.Code != 1 || !strings.Contains(r.Stderr, "site.css") || !strings.Contains(r.Stderr, want) {
+			t.Errorf("%q: %+v, want exit 1 naming site.css and %q", css, r, want)
+		}
+	}
+
+	good := `/*! license kept */
+@import url(base.css);
+@import url("print.css") print;
+:root { --gap: 8px; --shadow: 0 1px 2px rgba(0,0,0,.2); }
+@media (max-width: 600px) {
+  @keyframes spin { from { transform: rotate(0) } to { transform: rotate(360deg) } }
+  .a { padding: env(safe-area-inset-top) max(1px, var(--gap)); }
+}
+.b { -webkit-appearance: none; inset: 0; padding-block: calc(100% - (2 * 3px)); }
+.c:not(.d) > e[f="g"]::before { content: '\201C'; color: red !important; }
+.k::after { content: "a\\"; }
+.l { background: url( "a b.png" ) url(x\)y) url(); }
+@font-face { font-family: x; src: url(data:font/woff2;base64,AAAA) format("woff2"); }
+@supports (display: grid) and (not (display: inline-grid)) { .h { grid-template-areas: "a b" "c d"; } }
+.i { color: blue; &:hover { color: red } @media (min-width: 1px) { color: green } .j { margin: 0 } }
+`
+	r, out := run(good)
+	if r.Code != 0 {
+		t.Fatalf("good CSS: %+v", r)
+	}
+	if got := readFile(t, filepath.Join(out, "site.css")); !strings.Contains(got, "--gap:8px") || !strings.Contains(got, "@keyframes spin") {
+		t.Errorf("good CSS minified to %q", got)
+	}
+}
+
 // A trailing slash on -o works; an output inside the source is refused. Neither
 // leaves anything behind on failure.
 func TestMinifyCommandPaths(t *testing.T) {

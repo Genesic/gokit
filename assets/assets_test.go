@@ -23,6 +23,7 @@ func testFS() fstest.MapFS {
 	return fstest.MapFS{
 		"js/app.js":        {Data: []byte(appJS)},
 		"js/vendor.min.js": {Data: []byte("var  a = 1 ;\n")},
+		"css/old.min.css":  {Data: []byte("a { color: ")}, // broken, but not checked: not minified
 		"css/site.css":     {Data: []byte("body {\n  color : #ff0000 ;\n}\n")},
 		"img/logo.svg":     {Data: []byte("<svg>\n</svg>\n")},
 		"APP.JS":           {Data: []byte("var  b = 2 ;\n")},
@@ -63,7 +64,7 @@ func TestMinify(t *testing.T) {
 	if got := read("APP.JS"); got != "var b=2" {
 		t.Errorf("APP.JS = %q", got)
 	}
-	for _, name := range []string{"js/vendor.min.js", "img/logo.svg"} {
+	for _, name := range []string{"js/vendor.min.js", "css/old.min.css", "img/logo.svg"} {
 		if got := read(name); got != string(src[name].Data) {
 			t.Errorf("%s changed: %q", name, got)
 		}
@@ -81,6 +82,25 @@ func TestMinify(t *testing.T) {
 func TestMinifySyntaxError(t *testing.T) {
 	_, err := Minify(fstest.MapFS{"ok.js": {Data: []byte("var a = 1")}, "js/bad.js": {Data: []byte("function (")}})
 	if err == nil || !strings.Contains(err.Error(), "js/bad.js") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// An FS may hand out files that share one buffer: checking a file leaves the
+// bytes after it as they were.
+func TestMinifyCSSKeepsSharedBuffer(t *testing.T) {
+	buf := []byte("a{b:c}X")
+	if err := checkCSS(buf[:6]); err != nil {
+		t.Fatal(err)
+	}
+	if buf[6] != 'X' {
+		t.Errorf("byte after the file = %q, want 'X'", buf[6])
+	}
+}
+
+func TestMinifyCSSSyntaxError(t *testing.T) {
+	_, err := Minify(fstest.MapFS{"ok.css": {Data: []byte("a{b:c}")}, "css/bad.css": {Data: []byte("a { color: ")}})
+	if err == nil || !strings.Contains(err.Error(), "css/bad.css") {
 		t.Errorf("err = %v", err)
 	}
 }

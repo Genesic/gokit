@@ -52,7 +52,8 @@ func kind(name string) string {
 
 // Minify returns fsys with every .js and .css file minified; other files are
 // served from fsys as they are. All files are minified now, so a syntax error
-// stops the program at startup, naming the file.
+// stops the program at startup, naming the file (CSS is checked first: see
+// checkCSS).
 func Minify(fsys fs.FS) (fs.FS, error) {
 	min := map[string]*file{}
 	err := fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
@@ -66,6 +67,11 @@ func Minify(fsys fs.FS) (fs.FS, error) {
 		src, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return err
+		}
+		if k == "css" {
+			if err := checkCSS(src); err != nil {
+				return fmt.Errorf("assets: minify %s: %w", name, err)
+			}
 		}
 		out, err := minifier.Bytes(k, src)
 		if err != nil {
