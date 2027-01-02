@@ -39,10 +39,11 @@ const ShutdownTimeout = 10 * time.Second
 // shutdownTimeout is ShutdownTimeout; the test shortens it.
 var shutdownTimeout = ShutdownTimeout
 
-// ListenAndServe serves handler on addr with the default timeouts until ctx is
-// cancelled. A listen failure (e.g. the port is in use) is returned at once.
+// ListenAndServe serves handler on Listen(addr), so on systemd's socket when
+// there is one, with the default timeouts until ctx is cancelled. A listen
+// failure (e.g. the port is in use) is returned at once.
 func ListenAndServe(ctx context.Context, addr string, handler http.Handler) error {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := Listen(addr)
 	if err != nil {
 		return err
 	}

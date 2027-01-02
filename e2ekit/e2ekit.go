@@ -144,6 +144,10 @@ type Cmd struct {
 	Dir  string   // working directory; "" is the test's
 	Env  []string // the whole environment; nil means BaseEnv()
 
+	// ExtraFiles are open files the program gets as fds 3, 4, ..., such as a
+	// listening socket to test systemd socket activation.
+	ExtraFiles []*os.File
+
 	// Ready, for Start, is a URL to GET until it answers 200; "" does not
 	// wait. ReadyTimeout defaults to 30s.
 	Ready        string
@@ -160,7 +164,7 @@ const waitDelay = time.Second
 
 func (c Cmd) command(ctx context.Context) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
-	cmd.Dir, cmd.Env = c.Dir, c.Env
+	cmd.Dir, cmd.Env, cmd.ExtraFiles = c.Dir, c.Env, c.ExtraFiles
 	if cmd.Env == nil {
 		cmd.Env = BaseEnv()
 	}

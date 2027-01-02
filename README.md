@@ -191,6 +191,20 @@ get `ShutdownTimeout`, 10s). Default timeouts: ReadHeader 5s, Read 15s, Write 30
 takes your own `*http.Server` for other settings. A nil `ErrorLog` becomes ctx's logger at error level, so
 net/http's own errors (e.g. a superfluous WriteHeader) are not logged at info.
 
+`Listen(addr)`, which `ListenAndServe` uses, takes the socket systemd socket activation passes (a `.socket` unit,
+`Accept=no`), so connections made while the service restarts wait instead of being refused; otherwise it is
+`net.Listen("tcp", addr)`. Its doc has the checks. To fail at startup, before other parts run:
+
+```go
+ln, err := httpserver.Listen(addr)
+if err != nil {
+	logging.Fatal(log, "listen", "err", err)
+}
+// ... app.Run(ctx, func(ctx context.Context) error { return httpserver.Serve(ctx, &http.Server{Handler: h}, ln) })
+```
+
+In e2e tests, `e2ekit.Cmd.ExtraFiles` passes a listener as fd 3 (see gokit's e2e/systemd_test.go).
+
 ## app
 
 `app.Run` runs a program's long-running parts and stops them together: on SIGINT/SIGTERM, or when any part

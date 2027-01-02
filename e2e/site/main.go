@@ -5,6 +5,7 @@
 // Routes:
 //
 //	GET /ip       the client IP as clientip sees it
+//	GET /listen-env  LISTEN_PID|LISTEN_FDS|LISTEN_FDNAMES as the site sees them after httpserver.Listen
 //	GET /slow?ms= answers "ok" after ms milliseconds
 //	GET /log      logs one info and one error record
 //	GET /panic    panics
@@ -373,6 +374,9 @@ func routes(cfg config, ipOf func(*http.Request) string, vs views, static *asset
 		}
 		defer resp.Body.Close()
 		io.Copy(w, resp.Body)
+	})
+	mux.HandleFunc("GET /listen-env", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, os.Getenv("LISTEN_PID")+"|"+os.Getenv("LISTEN_FDS")+"|"+os.Getenv("LISTEN_FDNAMES"))
 	})
 	mux.HandleFunc("GET /slow", func(w http.ResponseWriter, r *http.Request) {
 		ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))

@@ -147,3 +147,33 @@ func TestIdleTimeoutOutlastsGoClient(t *testing.T) {
 		t.Fatalf("DefaultIdleTimeout = %v, want more than the Go client's IdleConnTimeout %v", DefaultIdleTimeout, client)
 	}
 }
+
+func TestMatches(t *testing.T) {
+	at := func(ip string, port int) net.Addr { return &net.TCPAddr{IP: net.ParseIP(ip), Port: port} }
+	for _, c := range []struct {
+		addr string
+		got  net.Addr
+		ok   bool
+	}{
+		{":8080", at("::", 8080), true},
+		{"127.0.0.1:8080", at("127.0.0.1", 8080), true},
+		{":8080", at("0.0.0.0", 8080), true},
+		{"0.0.0.0:8080", at("0.0.0.0", 8080), true},
+		{"0.0.0.0:8080", at("::", 8080), false}, // :: may be IPv6 only
+		{"[::]:8080", at("0.0.0.0", 8080), false},
+		{":8080", at("127.0.0.1", 8080), false}, // not every interface
+		{"localhost:8080", at("127.0.0.1", 8080), true},
+		{"localhost:8080", at("::", 8080), false}, // every interface is not localhost
+		{"localhost:8080", at("0.0.0.0", 8080), false},
+		{"127.0.0.1:0", at("127.0.0.1", 8080), true},
+		{":http", at("::", 80), true},
+		{":8080", at("::", 8081), false},
+		{"127.0.0.1:8080", at("::", 8080), false},
+		{"127.0.0.1:8080", &net.UnixAddr{Name: "/run/x.sock", Net: "unix"}, false},
+		{"8080", at("::", 8080), false},
+	} {
+		if err := matches(c.addr, c.got); (err == nil) != c.ok {
+			t.Errorf("matches(%q, %v) = %v, want ok %v", c.addr, c.got, err, c.ok)
+		}
+	}
+}
